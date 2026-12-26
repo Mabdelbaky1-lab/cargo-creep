@@ -1,0 +1,60 @@
+# Tries cargo creep on real updates of well-known projects. Started by hand, because it takes a while.
+name: real updates
+on:
+  workflow_dispatch:
+    inputs:
+      most:
+        description: How many commits of each project
+        default: "40"
+      builds:
+        description: How many of them to compare with real builds
+        default: "2"
+permissions:
+  contents: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+          - BurntSushi/ripgrep
+          - sharkdp/bat
+          - sharkdp/fd
+          - casey/just
+          - ajeetdsouza/zoxide
+          - dandavison/delta
+          - starship/starship
+          - rust-lang/cargo
+          - rust-lang/mdBook
+          - nushell/nushell
+          - helix-editor/helix
+          - astral-sh/uv
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && cargo build --release
+      - name: Try it
+        env:
+          MOST: ${{ inputs.most }}
+          BUILDS: ${{ inputs.builds }}
+          PROJECT: ${{ matrix.project }}
+        run: |
+          mkdir out
+          python3 tests/real/updates.py target/release/cargo-creep "$PROJECT" --most "$MOST" --builds "$BUILDS" > "out/${PROJECT//\//-}.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ strategy.job-index }}
+          path: out
+  table:
+    needs: try
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: all
+          merge-multiple: true
+      - run: python3 tests/real/table.py all/*.json | tee -a "$GITHUB_STEP_SUMMARY"

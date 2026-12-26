@@ -1,0 +1,150 @@
+//! For a person at the terminal.
+
+use std::fmt::Write;
+
+use super::{also, headline, list, remarks, shortened, updates};
+use crate::story::{Group, New, On, Story, WayBack, Who};
+
+/// Colours, or none when the output goes into a file.
+#[derive(Clone, Copy)]
+pub struct Paint(pub bool);
+
+impl Paint {
+    fn with(self, code: &str, text: &str) -> String {
+        if self.0 {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_owned()
+        }
+    }
+    fn bold(self, text: &str) -> String {
+        self.with("1", text)
+    }
+    fn fresh(self, text: &str) -> String {
+        self.with("1;33", text)
+    }
+    fn warn(self, text: &str) -> String {
+        self.with("31", text)
+    }
+    fn quiet(self, text: &str) -> String {
+        self.with("2", text)
+    }
+    fn command(self, text: &str) -> String {
+        self.with("36", text)
+    }
+}
+
+pub fn print(story: &Story, paint: Paint, paths: bool) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "{}", paint.quiet(&format!("cargo creep: {} against {}", story.to, story.from)));
+    let _ = writeln!(out, "\n{}. {}.", paint.bold(&headline(story)), updates(story));
+
+    for group in &story.groups {
+        print_group(&mut out, group, paint, paths);
+    }
+
+    let mut rest = String::new();
+    for off in &story.switched_off {
+        let _ = writeln!(rest, "{} {} {}: {}", paint.bold("Switched off in"), off.name, off.version, shortened(&off.features, 12));
+    }
+    if !story.gone.is_empty() {
+        let gone: Vec<String> = story.gone.iter().map(|(name, version)| format!("{name} {version}")).collect();
+        let _ = writeln!(rest, "{} {}", paint.bold("Gone:"), shortened(&gone, 12));
+    }
+    for (name, version) in &story.new_build_scripts {
+        let _ = writeln!(rest, "{} {name} {version} now runs a build script and did not before", paint.warn("Look at this:"));
+    }
+    for (name, versions) in &story.twice {
+        let _ = writeln!(rest, "{} {name} {}", paint.bold("More than once in your build now:"), list(versions));
+    }
+    let quiet: Vec<String> = quiet_updates(story);
+    if !quiet.is_empty() {
+        let _ = writeln!(rest, "{} {}", paint.quiet("Updated without letting anything in:"), paint.quiet(&shortened(&quiet, 12)));
+    }
+    if !story.elsewhere.is_empty() {
+        let text = format!("Changed in Cargo.lock, but not used by this build: {}", shortened(&story.elsewhere, 6));
+        let _ = writeln!(rest, "{}", paint.quiet(&text));
+        let _ = writeln!(rest, "{}", paint.quiet("  --target all looks at all platforms, --tests at what only tests use"));
+    }
+    for note in &story.notes {
+        let _ = writeln!(rest, "{} {note}", paint.bold("Note:"));
+    }
+    if !rest.is_empty() {
+        let _ = write!(out, "\n{rest}");
+    }
+    out
+}
+
+fn quiet_updates(story: &Story) -> Vec<String> {
+    let loud = |name: &str, to: &str| {
+        story.groups.iter().any(|group| matches!(&group.who, Who::Updated(update) if update.name == name && update.to == to))
+    };
+    let quiet = story.updated.iter().filter(|update| !loud(&update.name, &update.to));
+    quiet.map(|update| format!("{} {} → {}", update.name, update.from, update.to)).collect()
+}
+
+fn print_group(out: &mut String, group: &Group, paint: Paint, paths: bool) {
+    let title = match &group.who {
+        Who::Updated(update) => format!("{} {} → {}", paint.bold(&update.name), update.from, paint.bold(&update.to)) + " let in",
+        Who::Yours(name) => format!("{} asks for", paint.bold(&format!("Your own {name}"))),
+        Who::Picked { name, version } => format!("{} {version}, the same as before, now uses", paint.bold(name)),
+    };
+    let _ = writeln!(out, "\n{title}");
+    if paths && group.way.len() > 1 {
+        let _ = writeln!(out, "  {}", paint.quiet(&format!("it is here because of: {}", group.way.join(" → "))));
+    }
+
+    let names = group.features.iter().map(|on| (&on.name, &on.version)).chain(group.crates.iter().map(|new| (&new.name, &new.version)));
+    let width = names.map(|(name, version)| name.chars().count() + 1 + version.chars().count()).max().unwrap_or(0).min(36);
+    for on in &group.features {
+        print_features(out, on, width, paint, paths);
+    }
+    print_crates(out, &group.crates, width, paint, paths);
+
+    if let Some(WayBack { command, takes_away, of }) = &group.way_back {
+        let effect = if takes_away == of { "takes all of it away".to_owned() } else { format!("takes {takes_away} of {of} away") };
+        let _ = writeln!(out, "  The way back: {}  {}", paint.command(command), paint.quiet(&format!("(tried on a copy: {effect})")));
+    }
+}
+
+fn print_features(out: &mut String, on: &On, width: usize, paint: Paint, paths: bool) {
+    let name = format!("{} {}", on.name, on.version);
+    let mut text = paint.fresh(&format!("+ {}", on.asked.join(", ")));
+    if !on.through.is_empty() {
+        let _ = write!(text, "  and through that {}", shortened(&on.through, 8));
+    }
+    if let Some(also) = also(&on.also) {
+        let _ = write!(text, "  {}", paint.quiet(&format!("({also})")));
+    }
+    let _ = writeln!(out, "  {name:width$}  {text}");
+    print_way(out, &on.way, paint, paths);
+}
+
+fn print_crates(out: &mut String, crates: &[New], width: usize, paint: Paint, paths: bool) {
+    // Crates with a remark get a line of their own. Many others share one.
+    let share: Vec<&New> = crates.iter().filter(|new| remarks(new).is_empty() && !paths).collect();
+    let share = if share.len() > 4 { share } else { Vec::new() };
+    for new in crates.iter().filter(|new| !share.iter().any(|other| std::ptr::eq(*other, *new))) {
+        let name = format!("{} {}", new.name, new.version);
+        let remarks = remarks(new);
+        let mut text = paint.fresh("+ new crate");
+        if !remarks.is_empty() {
+            let _ = write!(text, ", {}", paint.warn(&list(&remarks)));
+        }
+        if let Some(also) = also(&new.also) {
+            let _ = write!(text, "  {}", paint.quiet(&format!("({also})")));
+        }
+        let _ = writeln!(out, "  {name:width$}  {text}");
+        print_way(out, &new.way, paint, paths);
+    }
+    if !share.is_empty() {
+        let names: Vec<String> = share.iter().map(|new| format!("{} {}", new.name, new.version)).collect();
+        let _ = writeln!(out, "  {} {}", paint.fresh(&format!("+ {} more new crates:", share.len())), shortened(&names, 10));
+    }
+}
+
+fn print_way(out: &mut String, way: &[String], paint: Paint, paths: bool) {
+    if paths && way.len() > 1 {
+        let _ = writeln!(out, "    {}", paint.quiet(&way.join(" → ")));
+    }
+}
