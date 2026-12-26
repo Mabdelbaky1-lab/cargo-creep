@@ -122,7 +122,8 @@ Tried on the newest 40 commits that changed Cargo.lock in each of 12 projects, o
 
 - **The way back** took away everything in the group all 37 times that one was offered.
 - **Compared with real builds:** for 7 of these updates, `cargo check` ran on both sides. The features of 1,377 crates were the same as in the output of cargo creep, without one difference.
-- It has 45 tests of its own, with made-up crates in a small registry on the disk.
+- **The preview** ran on the newest state of all 12 projects, with up to 310 updates at once. It took between half a second and 17 seconds, and every file stayed as it was.
+- It has 45 tests of its own, with made-up crates in a small registry on the disk. They pass on Linux, macOS and Windows.
 
 You can [repeat this](.github/workflows/real.yml) or [read the script](tests/real/updates.py).
 
