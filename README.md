@@ -102,27 +102,28 @@ in and which crate let it in, and ask me before you go on.
 
 ## How well it works
 
-Tried on the newest 40 commits that changed Cargo.lock in each of 12 projects, on 26 December 2026:
+Tried on the newest 40 commits that changed Cargo.lock in each of 12 projects, on 26 December 2026. An update is a commit in which at least one crate from outside got another version.
 
 | Project | Updates | Features crept in | New code that runs while building | Errors | Median time |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| ajeetdsouza/zoxide | 33 | 7 | 3 | 0 | 1.2 s |
-| astral-sh/uv | 27 | 0 | 1 | 0 | 1.7 s |
-| BurntSushi/ripgrep | 35 | 0 | 2 | 0 | 0.5 s |
-| casey/just | 28 | 6 | 3 | 0 | 0.6 s |
-| dandavison/delta | 37 | 4 | 3 | 0 | 0.9 s |
-| helix-editor/helix | 22 | 1 | 1 | 0 | 1.1 s |
-| nushell/nushell | 25 | 0 | 1 | 0 | 2.3 s |
-| rust-lang/cargo | 26 | 3 | 1 | 0 | 1.9 s |
-| rust-lang/mdBook | 33 | 4 | 3 | 0 | 1.0 s |
-| sharkdp/bat | 36 | 7 | 4 | 0 | 0.8 s |
-| sharkdp/fd | 36 | 0 | 0 | 0 | 0.5 s |
-| starship/starship | 33 | 2 | 2 | 0 | 1.0 s |
-| **All** | **371** | **34** | **24** | **0** | |
+| ajeetdsouza/zoxide | 24 | 7 | 3 | 0 | 0.6 s |
+| astral-sh/uv | 24 | 0 | 1 | 0 | 1.6 s |
+| BurntSushi/ripgrep | 5 | 0 | 2 | 0 | 0.7 s |
+| casey/just | 22 | 6 | 3 | 0 | 0.8 s |
+| dandavison/delta | 25 | 4 | 3 | 0 | 1.7 s |
+| helix-editor/helix | 22 | 1 | 1 | 0 | 0.9 s |
+| nushell/nushell | 24 | 0 | 1 | 0 | 3.6 s |
+| rust-lang/cargo | 8 | 3 | 1 | 0 | 1.7 s |
+| rust-lang/mdBook | 27 | 4 | 3 | 0 | 1.2 s |
+| sharkdp/bat | 35 | 7 | 4 | 0 | 1.0 s |
+| sharkdp/fd | 33 | 0 | 0 | 0 | 0.5 s |
+| starship/starship | 32 | 2 | 2 | 0 | 1.4 s |
+| **All** | **281** | **34** | **24** | **0** | |
 
-- **The way back** took away everything in the group all 37 times that one was offered.
 - **Compared with real builds:** for 7 of these updates, `cargo check` ran on both sides. The features of 1,377 crates were the same as in the output of cargo creep, without one difference.
-- **The preview** ran on the newest state of all 12 projects, with up to 310 updates at once. It took between half a second and 17 seconds, and every file stayed as it was.
+- **The blame:** in 103 commits no Cargo.toml had changed, and it never said "your own". When a single crate was updated and something crept in, it always named that crate.
+- **The way back** took away everything in its group all 37 times that one was offered. In 52 cases it said which crate needs the new version instead, and 3 times it found neither.
+- **The preview** ran on the newest state of all 12 projects, with up to 310 updates at once. It took between half a second and 20 seconds, and every file stayed as it was.
 - It has 73 tests of its own, with made-up crates in a small registry on the disk. They pass on Linux, macOS and Windows.
 
 You can [repeat this](.github/workflows/real.yml) or [read the script](tests/real/updates.py).

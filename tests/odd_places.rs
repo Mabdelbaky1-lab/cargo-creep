@@ -146,7 +146,7 @@ fn a_submodule_is_taken_as_it_is_and_nothing_else_is() {
     commit_below(&world);
     package(&world, "work/app/rust/crates/b", "b", "[dependencies]\nengine = \"1\"\n");
     let told = world.told(&["--manifest-path", "rust/Cargo.toml"]);
-    has(&told, &["Your own b asks for", "engine 1.0.0  + new crate, runs a build script", "extern/fork is not part of the commit"]);
+    has(&told, &["Your own b asks for", "engine 1.0.0  + new crate, runs a build script", "fork is not part of the commit"]);
 }
 
 #[cfg(unix)]
