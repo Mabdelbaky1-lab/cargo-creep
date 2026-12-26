@@ -2,7 +2,9 @@
 
 mod shelf;
 
-use shelf::{content, has, has_not, publish_with, Crate, World};
+#[cfg(unix)]
+use shelf::{content, has_not};
+use shelf::{has, publish_with, Crate, World};
 use std::{
     fs,
     process::{Command, Output},
@@ -197,6 +199,8 @@ fn neither_is_a_file_name_that_is_not_utf8() {
 fn says_when_git_does_not_trust_the_owner() {
     let world = plain("owner");
     let output = direct(&world, |command| {
+        // Some computers are set up to trust every owner. That must not count here.
+        command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", world.path("no settings"));
         command.env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
     });
     assert_eq!(output.status.code(), Some(2));

@@ -281,7 +281,7 @@ fn a_proc_macro_from_git_is_seen() {
     };
     let lock = |version: &str, commit: &str, spell: bool| {
         let commit = commit.repeat(40);
-        let app = "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"kit\",\n]\n";
+        let app = "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"kit\",\n]\n";
         let kit =
             format!("\n[[package]]\nname = \"kit\"\nversion = \"{version}\"\nsource = \"git+https://example.invalid/kit#{commit}\"\n");
         let more = format!("dependencies = [\n \"spell\",\n]\n\n[[package]]\nname = \"spell\"\nversion = \"0.1.0\"\nsource = \"git+https://example.invalid/spell#{commit}\"\n");
