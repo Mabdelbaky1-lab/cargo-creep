@@ -18,6 +18,10 @@ wrong = [entry for build in builds for entry in build["wrong"]]
 print(f"Compared with {len(builds)} pairs of real builds: {sum(b['crates_compared'] for b in builds)} crates, {len(wrong)} different.")
 for entry in wrong[:20]:
     print(f"- {entry['crate']}: the builds say {entry['real']}, cargo creep says {entry['told']}")
+print("\nThe preview of `cargo update` on the newest state:")
+for r in results:
+    p = r["preview"]
+    print(f"- {r['project']}: {p['error'] or str(p['updated']) + ' updates'}, {p['seconds']} s, files {'untouched' if p['untouched'] else 'CHANGED'}")
 for r in results:
     for row in r["rows"]:
         if row["error"]:

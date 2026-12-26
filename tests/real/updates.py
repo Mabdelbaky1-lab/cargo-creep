@@ -106,6 +106,17 @@ def main():
             rows.append(row)
             print(json.dumps(row)[:300], file=sys.stderr, flush=True)
 
+        # The newest state, with everything that `cargo update` would do to it today.
+        run(["git", "checkout", "-q", "--force", "origin/HEAD"], folder)
+        before = run(["git", "status", "--porcelain", "--ignored"], folder).stdout
+        start = time.time()
+        done = run([program, "preview", "--json"], folder)
+        preview = {"seconds": round(time.time() - start, 2), "error": done.stderr.strip()[-900:] if done.returncode else None}
+        preview["untouched"] = run(["git", "status", "--porcelain", "--ignored"], folder).stdout == before
+        if not done.returncode:
+            told = json.loads(done.stdout)
+            preview |= {"updated": len(told["updated"]), "crept_in": [group["because_of"] for group in told["crept_in"]][:5]}
+
     good = [row for row in rows if not row["error"]]
     updates = [row for row in good if row["updated"]]
     json.dump(
@@ -121,6 +132,7 @@ def main():
             "median_seconds": statistics.median([row["seconds"] for row in rows]) if rows else 0,
             "slowest": max([row["seconds"] for row in rows], default=0),
             "builds": [row["builds"] for row in good if "builds" in row],
+            "preview": preview,
             "rows": rows,
         },
         sys.stdout,
