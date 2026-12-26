@@ -5,9 +5,11 @@
 //! files that cargo looks for by name.
 
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     io::{BufRead, BufReader, Read, Write},
-    path::{Component, Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
     process::{self, Command, Stdio},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -443,20 +445,35 @@ fn workspace_around(package: &Path) -> Option<PathBuf> {
 }
 
 fn real(path: &Path) -> Result<PathBuf> {
-    path.canonicalize().context(|| format!("could not find {}", path.display()))
+    path.canonicalize().map(|path| plain(&path)).context(|| format!("could not find {}", path.display()))
+}
+
+/// Windows answers with `\\?\C:\app`, which is another name for `C:\app`. Two names for one folder would not
+/// be equal here.
+fn plain(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{share}"))
+    } else {
+        text.strip_prefix(r"\\?\").map_or_else(|| path.to_owned(), PathBuf::from)
+    }
 }
 
 fn folder_of(file: &Path) -> &Path {
     file.parent().unwrap_or(file)
 }
 
-/// The place of a real path in the copy.
+/// The place of a real path in the copy. On Windows, `C:` becomes a folder named `C`, and a network drive
+/// becomes the folders `UNC`, server and share.
 fn mirrored(mirror: &Path, path: &Path) -> PathBuf {
     let mut copy = mirror.to_owned();
     for part in path.components() {
         match part {
-            // C: becomes a folder named C.
-            Component::Prefix(drive) => copy.push(drive.as_os_str().to_string_lossy().replace([':', '\\', '?'], "")),
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => copy.push(char::from(drive).to_string()),
+                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => copy.extend([OsStr::new("UNC"), server, share]),
+                Prefix::Verbatim(name) | Prefix::DeviceNS(name) => copy.push(name),
+            },
             Component::Normal(name) => copy.push(name),
             Component::RootDir | Component::CurDir | Component::ParentDir => {}
         }
@@ -467,13 +484,16 @@ fn mirrored(mirror: &Path, path: &Path) -> PathBuf {
 /// The way back from the copy to the real path.
 fn original(mirror: &Path, copy: &Path) -> PathBuf {
     let inside = copy.strip_prefix(mirror).unwrap_or(copy);
-    if cfg!(windows) {
-        let mut parts = inside.components();
-        let drive = parts.next().map(|drive| drive.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
-        PathBuf::from(format!("{drive}:\\")).join(parts.as_path())
-    } else {
-        Path::new("/").join(inside)
+    if !cfg!(windows) {
+        return Path::new("/").join(inside);
     }
+    let mut parts = inside.components();
+    let mut next = || parts.next().map(|part| part.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
+    let start = match next().as_str() {
+        "UNC" => format!(r"\\{}\{}\", next(), next()),
+        drive => format!(r"{drive}:\"),
+    };
+    PathBuf::from(start).join(parts.as_path())
 }
 
 /// Takes `..` out of a path without asking the disk.
@@ -504,6 +524,18 @@ mod tests {
         assert!(whole.iter().all(|path| matches!(keep(path), Keep::Whole)));
         assert!(empty.iter().all(|path| matches!(keep(path), Keep::Empty)));
         assert!(nothing.iter().all(|path| matches!(keep(path), Keep::Nothing)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finds_the_way_into_the_copy_and_back() {
+        let mirror = Path::new(r"C:\copy");
+        for (real, copy) in [(r"D:\code\app", r"C:\copy\D\code\app"), (r"\\server\share\app", r"C:\copy\UNC\server\share\app")] {
+            assert_eq!(mirrored(mirror, Path::new(real)), Path::new(copy));
+            assert_eq!(original(mirror, Path::new(copy)), Path::new(real));
+        }
+        assert_eq!(plain(Path::new(r"\\?\D:\code")), Path::new(r"D:\code"));
+        assert_eq!(plain(Path::new(r"\\?\UNC\server\share\app")), Path::new(r"\\server\share\app"));
     }
 
     #[cfg(unix)]
