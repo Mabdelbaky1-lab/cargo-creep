@@ -1,5 +1,5 @@
 //! What cargo itself says about a project: every package that takes part in a build, the features that are
-//! on, and who asked for each of them.
+//! on, and who asks for each of them.
 //!
 //! All of it comes from `cargo tree`, which decides exactly as a build does. Nothing is worked out a second
 //! time here.
@@ -7,8 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::{
-    cargo::{ask, cargo},
+    cargo::ask,
     cli::Options,
+    manifest,
     problem::{Problem, Result},
     snapshot::Snapshot,
 };
@@ -27,6 +28,8 @@ pub struct Package {
     pub proc_macro: bool,
     /// It lies in a folder on this computer, so it is part of the project.
     pub local: bool,
+    /// It stands in Cargo.lock, but this build does not use it: only tests or other platforms do.
+    pub outside: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -46,11 +49,23 @@ impl Node {
 #[derive(Debug, Default)]
 pub struct Graph {
     pub packages: Vec<Package>,
+    /// The number of a package by the way cargo writes it.
+    index: HashMap<String, usize>,
     /// Who asks for a package or a feature.
     parents: BTreeMap<Node, BTreeSet<Node>>,
+    /// The packages of the project itself, where cargo starts.
+    roots: BTreeSet<usize>,
+    /// Which package depends on which other ones.
+    direct: BTreeMap<usize, BTreeSet<usize>>,
+    /// Packages for which the usual tree leaves open who asks for a feature.
+    unclear: BTreeSet<usize>,
 }
 
 impl Graph {
+    pub fn is_root(&self, package: usize) -> bool {
+        self.roots.contains(&package)
+    }
+
     pub fn parents(&self, node: &Node) -> impl Iterator<Item = &Node> {
         self.parents.get(node).into_iter().flatten()
     }
@@ -65,86 +80,167 @@ impl Graph {
     /// Reads the answers of two calls of cargo tree: the packages alone, and with their features.
     fn from_text(packages: &str, features: &str) -> Result<Self> {
         let mut graph = Self::default();
-        let mut index = HashMap::new();
-        let direct = graph.read_packages(&lines(packages)?, &mut index);
-        graph.read_features(&lines(features)?, &mut index, &direct)?;
+        graph.read_packages(&lines(packages)?);
+        graph.read_features(&lines(features)?)?;
+        let open = graph.unexplained();
+        graph.unclear.extend(open);
         Ok(graph)
     }
 
-    fn package<'a>(&mut self, line: &Text<'a>, index: &mut HashMap<&'a str, usize>) -> Option<usize> {
+    /// Packages with a feature that is on although nobody seems to ask for it.
+    ///
+    /// Cargo starts its tree at the packages of the project and not at the features that are on in them. So
+    /// what the project's own feature table hands on is missing there.
+    fn unexplained(&self) -> BTreeSet<usize> {
+        let explained = |package: usize, feature: &String| self.parents.contains_key(&Node::Feature(package, feature.clone()));
+        let inside = (0..self.packages.len()).filter(|package| !self.packages[*package].local && !self.packages[*package].outside);
+        inside.filter(|package| self.packages[*package].features.iter().any(|feature| !explained(*package, feature))).collect()
+    }
+
+    fn package(&mut self, line: &Text<'_>, outside: bool) -> Option<usize> {
         let Text::Package { name, features, licence } = line else { return None };
-        let package = *index.entry(name).or_insert_with(|| {
-            self.packages.push(describe(name, licence));
-            self.packages.len() - 1
+        let package = self.index.get(*name).copied().unwrap_or_else(|| {
+            let new = Package { outside, ..describe(name, licence) };
+            // What was taken from Cargo.lock has no source yet.
+            let locked = |package: &Package| package.outside && package.name == new.name && package.version == new.version;
+            if let Some(package) = self.packages.iter().position(locked) {
+                self.packages[package] = new;
+                package
+            } else {
+                self.packages.push(new);
+                self.packages.len() - 1
+            }
         });
+        self.index.insert((*name).to_owned(), package);
         // The same package can be built twice, for this computer and for the target. What is on in one is on.
-        self.packages[package].features.extend(features.split(',').filter(|f| !f.is_empty()).map(str::to_owned));
+        // What cargo says about other platforms does not change what is on here.
+        if !outside || self.packages[package].outside {
+            self.packages[package].features.extend(features.split(',').filter(|f| !f.is_empty()).map(str::to_owned));
+        }
         Some(package)
     }
 
-    /// Which package depends on which other ones.
-    fn read_packages<'a>(&mut self, lines: &[Line<'a>], index: &mut HashMap<&'a str, usize>) -> BTreeMap<usize, BTreeSet<usize>> {
-        let mut direct = BTreeMap::<_, BTreeSet<_>>::new();
+    fn read_packages(&mut self, lines: &[Line<'_>]) {
         let mut way = Vec::new();
         for line in lines {
-            let Some(package) = self.package(&line.text, index) else { continue };
+            let Some(package) = self.package(&line.text, false) else { continue };
             way.truncate(line.depth);
-            if let Some(parent) = way.last() {
-                direct.entry(*parent).or_default().insert(package);
-            }
+            match way.last() {
+                Some(parent) => self.direct.entry(*parent).or_default().insert(package),
+                None => self.roots.insert(package),
+            };
             way.push(package);
         }
-        direct
     }
 
-    fn read_features<'a>(
-        &mut self,
-        lines: &[Line<'a>],
-        index: &mut HashMap<&'a str, usize>,
-        direct: &BTreeMap<usize, BTreeSet<usize>>,
-    ) -> Result<()> {
+    fn read_features(&mut self, lines: &[Line<'_>]) -> Result<()> {
         let mut way: Vec<Node> = Vec::new();
         for (at, line) in lines.iter().enumerate() {
             way.truncate(line.depth);
-            let parent = way.last().cloned();
+            let mut parent = way.last().cloned();
             let node = match &line.text {
-                package @ Text::Package { .. } => self.package(package, index).map(Node::Package),
+                package @ Text::Package { .. } => self.package(package, false).map(Node::Package),
                 Text::Feature { name, feature } => {
                     let package = if line.seen {
-                        self.seen_before(name, feature, parent.as_ref(), direct)
+                        // Cargo spells out a feature once and then only repeats its name, without the version.
+                        let fitting = self.seen_before(name, feature, parent.as_ref());
+                        if fitting.len() > 1 {
+                            // The line fits more than one version. The tree turned around knows which one it is.
+                            self.unclear.extend(&fitting);
+                            parent = None;
+                        }
+                        fitting.first().copied()
                     } else {
                         // A feature that is spelled out names its package on one of the next lines.
-                        lines[at + 1..]
-                            .iter()
-                            .take_while(|below| below.depth > line.depth)
-                            .filter(|below| below.depth == line.depth + 1)
-                            .find(|below| below.is_package(name))
-                            .and_then(|below| self.package(&below.text, index))
+                        let below = lines[at + 1..].iter().take_while(|below| below.depth > line.depth);
+                        let package = below.filter(|below| below.depth == line.depth + 1).find(|below| below.is_package(name));
+                        package.and_then(|below| self.package(&below.text, false))
                     };
                     package.map(|package| Node::Feature(package, (*feature).to_owned()))
                 }
             };
             let node = node.ok_or_else(|| unknown(line.whole))?;
-            let parents = self.parents.entry(node.clone()).or_default();
-            parents.extend(parent);
+            self.parents.entry(node.clone()).or_default().extend(parent);
             way.push(node);
         }
         Ok(())
     }
 
-    /// Cargo spells out a feature once and then only repeats its name, without the version of the package.
-    /// That matters when two versions take part: then it is the one that the parent depends on.
-    fn seen_before(&self, name: &str, feature: &str, parent: Option<&Node>, direct: &BTreeMap<usize, BTreeSet<usize>>) -> Option<usize> {
-        let known: Vec<usize> = (0..self.packages.len())
-            .filter(|package| self.packages[*package].name == name)
-            .filter(|package| self.parents.contains_key(&Node::Feature(*package, feature.to_owned())))
-            .collect();
-        let near = |package: &&usize| match parent {
-            Some(Node::Feature(own, _)) if own == *package => true,
-            Some(parent) => direct.get(&parent.package()).is_some_and(|below| below.contains(*package)),
+    /// The versions of a package that a repeated line can mean: those that the parent depends on.
+    fn seen_before(&self, name: &str, feature: &str, parent: Option<&Node>) -> Vec<usize> {
+        let known = |package: &usize| {
+            self.packages[*package].name == name && self.parents.contains_key(&Node::Feature(*package, feature.to_owned()))
+        };
+        let near = |package: &usize| match parent {
+            Some(Node::Feature(own, _)) if own == package => true,
+            Some(parent) => self.direct.get(&parent.package()).is_some_and(|below| below.contains(package)),
             None => false,
         };
-        known.iter().find(near).or(known.first()).copied()
+        let known: Vec<usize> = (0..self.packages.len()).filter(known).collect();
+        let near: Vec<usize> = known.iter().copied().filter(near).collect();
+        if near.is_empty() {
+            known
+        } else {
+            near
+        }
+    }
+
+    /// Reads a tree that is turned around: here everything hangs below what it asks for.
+    fn read_around(&mut self, lines: &[Line<'_>], outside: bool) -> Result<()> {
+        // Each step of the way holds more than one node only when several versions fit the same line.
+        let mut way: Vec<Vec<Node>> = Vec::new();
+        for line in lines {
+            way.truncate(line.depth);
+            let wanted = way.last().cloned().unwrap_or_default();
+            let nodes: Vec<Node> = match &line.text {
+                package @ Text::Package { .. } => self.package(package, outside).map(Node::Package).into_iter().collect(),
+                Text::Feature { name, feature } => {
+                    let of = |package: usize| Node::Feature(package, (*feature).to_owned());
+                    self.who_can_ask(name, feature, &wanted).into_iter().map(of).collect()
+                }
+            };
+            if nodes.is_empty() {
+                return Err(unknown(line.whole));
+            }
+            for node in &nodes {
+                self.parents.entry(node.clone()).or_default();
+                for wanted in &wanted {
+                    self.parents.entry(wanted.clone()).or_default().insert(node.clone());
+                }
+            }
+            way.push(nodes);
+        }
+        Ok(())
+    }
+
+    /// The versions of a package whose feature can ask for one of these nodes.
+    fn who_can_ask(&self, name: &str, feature: &str, wanted: &[Node]) -> Vec<usize> {
+        let named: Vec<usize> = (0..self.packages.len()).filter(|package| self.packages[*package].name == name).collect();
+        let wanted: BTreeSet<usize> = wanted.iter().map(Node::package).collect();
+        let own: Vec<usize> = named.iter().copied().filter(|package| wanted.contains(package)).collect();
+        if !own.is_empty() {
+            return own;
+        }
+        let depends = |package: &usize| self.direct.get(package).is_some_and(|below| !below.is_disjoint(&wanted));
+        let has_it = |package: &usize| self.packages[*package].features.contains(feature);
+        let mut fitting = named;
+        for fits in [&depends as &dyn Fn(&usize) -> bool, &has_it] {
+            let better: Vec<usize> = fitting.iter().copied().filter(|package| fits(package)).collect();
+            if !better.is_empty() {
+                fitting = better;
+            }
+        }
+        fitting
+    }
+
+    /// Packages that only stand in Cargo.lock. They may be the ones who ask, so their versions count too.
+    fn add_locked(&mut self, lock: &str) {
+        for (name, version) in manifest::locked(lock) {
+            if !self.packages.iter().any(|package| package.name == name && package.version == version) {
+                let (source, licence, features) = (None, String::new(), BTreeSet::new());
+                self.packages.push(Package { name, version, source, licence, features, proc_macro: false, local: false, outside: true });
+            }
+        }
     }
 }
 
@@ -189,11 +285,16 @@ fn line(whole: &str) -> Option<Line<'_>> {
 
 /// `serde_derive v1.0.0 (proc-macro)`, `app v0.1.0 (/home/me/app)` or `lib v0.1.0 (https://host/lib?branch=main#1a2b3c4d)`
 fn describe(text: &str, licence: &str) -> Package {
-    let (text, proc_macro) = text.strip_suffix(" (proc-macro)").map_or((text, false), |text| (text, true));
-    let (name_and_version, source) = match text.split_once(" (") {
-        Some((front, source)) => (front, Some(source.strip_suffix(')').unwrap_or(source).to_owned())),
-        None => (text, None),
+    // Newer versions of cargo write the source behind `(proc-macro)`, older ones before it.
+    let (name_and_version, rest) = text.split_once(" (").unwrap_or((text, ""));
+    let (rest, proc_macro) = if let Some(rest) = rest.strip_prefix("proc-macro)") {
+        (rest.trim_start().trim_start_matches('('), true)
+    } else if let Some(rest) = rest.strip_suffix(" (proc-macro)") {
+        (rest, true)
+    } else {
+        (rest, false)
     };
+    let source = rest.strip_suffix(')').map(str::to_owned);
     let (name, version) = name_and_version.split_once(" v").unwrap_or((name_and_version, ""));
     let local = source.as_deref().is_some_and(|source| !source.contains("://") && !source.starts_with("registry "));
     Package {
@@ -204,6 +305,7 @@ fn describe(text: &str, licence: &str) -> Package {
         features: BTreeSet::new(),
         proc_macro,
         local,
+        outside: false,
     }
 }
 
@@ -218,17 +320,55 @@ fn unknown(line: &str) -> Problem {
 /// What a build of this copy would use.
 pub fn read(snapshot: &Snapshot, options: &Options) -> Result<Graph> {
     let kinds = if options.tests { "normal,build,dev" } else { "normal,build" };
-    let packages = tree(snapshot, options, kinds)?;
-    let features = tree(snapshot, options, &format!("features,{kinds}"))?;
-    Graph::from_text(&packages, &features)
+    let packages = tree(snapshot, &options.selection, kinds, &[])?;
+    let features = tree(snapshot, &options.selection, &format!("features,{kinds}"), &[])?;
+    let mut graph = Graph::from_text(&packages, &features)?;
+    if !graph.unclear.is_empty() {
+        let unclear = std::mem::take(&mut graph.unclear);
+        let around = tree(snapshot, &options.selection, &format!("features,{kinds}"), &names(&graph, &unclear))?;
+        graph.read_around(&lines(&around)?, false)?;
+    }
+    Ok(graph)
 }
 
-fn tree(snapshot: &Snapshot, options: &Options, edges: &str) -> Result<String> {
-    let mut command = cargo(snapshot.folder());
-    command.args(["tree", "--prefix", "depth", "--color", "never", "--edges", edges]);
+/// The old resolver switches on everywhere what only tests or other platforms want. When that is so on one of
+/// the two sides, this looks there on both, so that the one who asks gets a name.
+pub fn look_outside(sides: [(&mut Graph, &Snapshot); 2], options: &Options) {
+    let open: BTreeSet<String> =
+        sides.iter().flat_map(|(graph, _)| graph.unexplained().into_iter().map(|package| graph.packages[package].name.clone())).collect();
+    if open.is_empty() {
+        return;
+    }
+    let mut selection = Vec::new();
+    let mut given = options.selection.iter();
+    while let Some(option) = given.next() {
+        if option == "--target" {
+            given.next();
+        } else {
+            selection.push(option.clone());
+        }
+    }
+    selection.extend(["--target".to_owned(), "all".to_owned()]);
+    for (graph, snapshot) in sides {
+        graph.add_locked(&snapshot.lock_text());
+        let wanted = |package: &usize| !graph.packages[*package].outside && open.contains(&graph.packages[*package].name);
+        let wanted = (0..graph.packages.len()).filter(wanted).collect();
+        // Without the network, crates for other platforms may not be at hand. Then the question stays open,
+        // and the result says so.
+        let around = tree(snapshot, &selection, "features,normal,build,dev", &names(graph, &wanted));
+        let _ = around.and_then(|around| graph.read_around(&lines(&around)?, true));
+    }
+}
+
+fn names(graph: &Graph, packages: &BTreeSet<usize>) -> Vec<String> {
+    packages.iter().map(|package| format!("--invert={}@{}", graph.packages[*package].name, graph.packages[*package].version)).collect()
+}
+
+fn tree(snapshot: &Snapshot, selection: &[String], edges: &str, around: &[String]) -> Result<String> {
+    let mut command = snapshot.cargo("tree");
+    command.args(["--prefix", "depth", "--color", "never", "--edges", edges]);
     command.args(["--format", &["{p}", "{f}", "{l}"].join(BETWEEN)]);
-    command.arg("--manifest-path").arg(snapshot.manifest()).args(&options.selection);
-    ask(command.args(options.offline.then_some("--offline")))
+    ask(command.args(selection).args(around))
 }
 
 #[cfg(test)]
@@ -270,7 +410,8 @@ mod tests {
         let graph = graph();
         let pool = &graph.packages[find(&graph, "pool", "1.0.0")];
         assert!(pool.features.contains("full") && !pool.local && pool.source.is_none());
-        assert!(graph.packages[find(&graph, "app", "0.1.0")].local);
+        let app = find(&graph, "app", "0.1.0");
+        assert!(graph.packages[app].local && graph.is_root(app) && graph.unclear.is_empty());
     }
 
     #[test]
@@ -286,13 +427,30 @@ mod tests {
     }
 
     #[test]
+    fn a_feature_that_nobody_asks_for_is_looked_up_the_other_way_round() {
+        let packages = "0app v0.1.0 (/work/app) ;; default ;; MIT\n1pool v1.0.0 ;; std ;; MIT\n";
+        let mut graph = Graph::from_text(packages, packages).unwrap();
+        let (app, pool) = (find(&graph, "app", "0.1.0"), find(&graph, "pool", "1.0.0"));
+        assert_eq!(graph.unclear, BTreeSet::from([pool]));
+        let around = "0pool v1.0.0 ;; std ;; MIT\n1app v0.1.0 (/work/app) ;; default ;; MIT\n1pool feature \"std\"\n2app feature \"default\" (command-line)\n";
+        graph.read_around(&lines(around).unwrap(), false).unwrap();
+        let asks: Vec<&Node> = graph.parents(&Node::Feature(pool, "std".into())).collect();
+        assert_eq!(asks, [&Node::Feature(app, "default".into())]);
+        assert!(graph.unexplained().is_empty());
+    }
+
+    #[test]
     fn reads_every_kind_of_package() {
         let git = describe("lib v0.1.0 (https://host/lib?branch=main#1a2b3c4d)", "MIT");
-        assert_eq!((git.name.as_str(), git.local), ("lib", false));
+        assert_eq!((git.name.as_str(), git.local, git.source.as_deref()), ("lib", false, Some("https://host/lib?branch=main#1a2b3c4d")));
         let derive = describe("some_derive v1.0.0 (proc-macro)", "MIT");
         assert!(derive.proc_macro && derive.source.is_none());
-        let own = describe("own_derive v1.0.0 (/work/own (copy)) (proc-macro)", "");
-        assert!(own.proc_macro && own.local);
+        for own in ["own_derive v1.0.0 (proc-macro) (/work/own (copy))", "own_derive v1.0.0 (/work/own (copy)) (proc-macro)"] {
+            let own = describe(own, "");
+            assert!(own.proc_macro && own.local && own.source.as_deref() == Some("/work/own (copy)"));
+        }
+        let other = describe("some_derive v1.0.0 (proc-macro) (registry `mine`)", "");
+        assert!(other.proc_macro && !other.local);
     }
 
     #[test]

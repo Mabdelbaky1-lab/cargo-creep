@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use crate::{
-    sources::Sources,
+    sources::{Opening, Sources},
     story::{Group, New, Off, On, Story, Update, Who},
     tree::{Graph, Node, Package},
 };
@@ -22,12 +22,15 @@ pub enum Cause {
     Yours(usize),
     Updated(usize),
     Picked(usize),
+    /// Somebody who is not part of this build, and whose name cargo did not tell.
+    Outside,
 }
 
 impl Cause {
-    fn package(self) -> usize {
+    fn package(self) -> Option<usize> {
         match self {
-            Cause::Yours(package) | Cause::Updated(package) | Cause::Picked(package) => package,
+            Cause::Yours(package) | Cause::Updated(package) | Cause::Picked(package) => Some(package),
+            Cause::Outside => None,
         }
     }
 }
@@ -66,43 +69,66 @@ impl<'a> Comparison<'a> {
     fn is_new(&self, node: &Node) -> bool {
         let Some(old) = self.was[node.package()] else { return true };
         match node {
-            Node::Package(_) => false,
+            // It can have been in Cargo.lock for the tests, and be new in the program.
+            Node::Package(package) => self.old.packages[old].outside && !self.package(*package).outside,
             Node::Feature(_, feature) => !self.old.has(&Node::Feature(old, feature.clone())),
         }
+    }
+
+    /// Packages that take part in both builds, before and now.
+    fn both(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let pairs = self.was.iter().enumerate().filter_map(|(new, old)| Some(((*old)?, new)));
+        pairs.filter(|(old, new)| !self.old.packages[*old].outside && !self.package(*new).outside)
     }
 
     /// The version before, when it was another one.
     fn update(&self, package: usize) -> Option<Update> {
         let (old, new) = (&self.old.packages[self.was[package]?], self.package(package));
-        let moved = !new.local && old.source != new.source;
+        // The source of a package that only stands in Cargo.lock is not known here.
+        let moved = !new.local && !old.outside && !new.outside && old.source != new.source;
         (old.version != new.version || moved).then(|| Update { name: new.name.clone(), from: label(old), to: label(new) })
     }
 
     fn switched_on(&self, package: usize) -> impl Iterator<Item = Node> + '_ {
-        let features = self.was[package].map(|_| &self.package(package).features);
+        let features = (!self.is_new(&Node::Package(package))).then_some(&self.package(package).features);
         features.into_iter().flatten().map(move |f| Node::Feature(package, f.clone())).filter(|node| self.is_new(node))
     }
 
-    /// The new features of a package that open its optional dependency on another one. When its manifest is
-    /// not at hand, it can be any of them.
-    fn opened_by(&self, package: usize, dependency: &Package) -> Vec<Node> {
-        let new: Vec<Node> = self.switched_on(package).collect();
-        let openers = self.sources.openers(self.package(package), &dependency.name);
-        let exact: Vec<Node> =
-            new.iter().filter(|node| matches!(node, Node::Feature(_, name) if openers.contains(name))).cloned().collect();
-        if exact.is_empty() {
-            new
+    /// The features that have to be blamed for an optional dependency: whoever switched them on let it in, even
+    /// when the package that has them came in a new version too. Empty when the dependency is there anyway.
+    fn opened_by(&self, package: usize, dependency: usize) -> Vec<Node> {
+        if package == dependency {
+            return Vec::new();
+        }
+        let opening = self.sources.opening(self.package(package), &self.package(dependency).name);
+        let on: Vec<Node> = match opening {
+            Opening::Always => return Vec::new(),
+            Opening::By(features) => {
+                features.into_iter().map(|name| Node::Feature(package, name)).filter(|node| self.new.has(node)).collect()
+            }
+            // Without the manifest it can be any feature that is new, as long as nothing else has changed there.
+            Opening::Unknown if self.package(package).local || self.update(package).is_some() => return Vec::new(),
+            Opening::Unknown => self.switched_on(package).collect(),
+        };
+        if on.iter().all(|node| self.is_new(node)) {
+            on
         } else {
-            exact
+            Vec::new()
         }
     }
 
     fn things(&self) -> Vec<Thing> {
         (0..self.new.packages.len())
-            .flat_map(|package| match self.was[package] {
-                Some(_) => self.switched_on(package).collect(),
-                None => vec![Node::Package(package)],
-            })
+            .filter(|package| !self.package(*package).outside)
+            .flat_map(
+                |package| {
+                    if self.is_new(&Node::Package(package)) {
+                        vec![Node::Package(package)]
+                    } else {
+                        self.switched_on(package).collect()
+                    }
+                },
+            )
             .map(|node| Thing { causes: self.causes(&node), node })
             .collect()
     }
@@ -122,34 +148,40 @@ impl<'a> Comparison<'a> {
                 }
             };
             let mut ends = Vec::new();
-            let mut parents = self.new.parents(&node).peekable();
-            if parents.peek().is_none() {
-                // Nobody asks for it: a package of the workspace, or a feature from the command line.
-                ends.push((Cause::Yours(node.package()), vec![node.clone()]));
+            let package = node.package();
+            let parents: Vec<&Node> = if matches!(node, Node::Package(_)) && self.new.is_root(package) {
+                // A new package of the project itself. Who else uses it does not matter.
+                ends.push((Cause::Yours(package), vec![node.clone()]));
+                Vec::new()
+            } else {
+                self.new.parents(&node).collect()
+            };
+            if ends.is_empty() && parents.is_empty() {
+                // Nobody else asks for it: a feature of the project itself, or cargo did not tell who it is.
+                let cause = if self.package(package).local { Cause::Yours(package) } else { Cause::Outside };
+                ends.push((cause, vec![node.clone()]));
             }
             for parent in parents {
                 if self.is_new(parent) {
                     follow(parent.clone(), &mut open);
                     continue;
                 }
-                let package = parent.package();
-                if self.package(package).local {
-                    ends.push((Cause::Yours(package), vec![parent.clone()]));
-                } else if self.update(package).is_some() {
-                    ends.extend(self.who_moved(package).into_iter().map(|(cause, mut way)| {
+                let above = parent.package();
+                let opened = self.opened_by(above, package);
+                if !opened.is_empty() {
+                    for feature in opened {
+                        follow(feature, &mut open);
+                    }
+                } else if self.package(above).local {
+                    ends.push((Cause::Yours(above), vec![parent.clone()]));
+                } else if self.update(above).is_some() {
+                    ends.extend(self.who_moved(above).into_iter().map(|(cause, mut way)| {
                         way.push(parent.clone());
                         (cause, way)
                     }));
                 } else {
-                    // The same crate as before. One of its features that is new has opened an optional
-                    // dependency, or cargo has picked another version for it.
-                    let opened = self.opened_by(package, self.package(node.package()));
-                    if opened.is_empty() {
-                        ends.push((Cause::Picked(package), vec![parent.clone()]));
-                    }
-                    for feature in opened {
-                        follow(feature, &mut open);
-                    }
+                    // The same crate as before now uses another version of something.
+                    ends.push((Cause::Picked(above), vec![parent.clone()]));
                 }
             }
             for (cause, mut way) in ends {
@@ -219,7 +251,7 @@ impl<'a> Comparison<'a> {
             .map(|(cause, things)| {
                 let mut group = Group {
                     who: self.who(cause),
-                    way: self.names(&self.way_to(cause.package())),
+                    way: cause.package().map(|package| self.names(&self.way_to(package))).unwrap_or_default(),
                     features: self.features(cause, &things),
                     crates: Vec::new(),
                     way_back: None,
@@ -258,9 +290,9 @@ impl<'a> Comparison<'a> {
             .map(|(package, things)| {
                 // A feature comes along when only new features of the same crate ask for it.
                 let comes_along = |thing: &&&Thing| {
-                    self.new
-                        .parents(&thing.node)
-                        .all(|parent| matches!(parent, Node::Feature(own, _) if *own == package) && self.is_new(parent))
+                    let own = |parent: &Node| matches!(parent, Node::Feature(own, _) if *own == package) && self.is_new(parent);
+                    let mut parents = self.new.parents(&thing.node).peekable();
+                    parents.peek().is_some() && parents.all(own)
                 };
                 let name = |thing: &&Thing| match &thing.node {
                     Node::Feature(_, feature) => feature.clone(),
@@ -286,11 +318,12 @@ impl<'a> Comparison<'a> {
     }
 
     fn who(&self, cause: Cause) -> Who {
-        let package = self.package(cause.package());
-        match (cause, self.update(cause.package())) {
+        let Some(package) = cause.package() else { return Who::Outside };
+        let (name, version) = (self.package(package).name.clone(), label(self.package(package)));
+        match (cause, self.update(package)) {
             (Cause::Updated(_), Some(update)) => Who::Updated(update),
-            (Cause::Yours(_), _) => Who::Yours(package.name.clone()),
-            _ => Who::Picked { name: package.name.clone(), version: label(package) },
+            (Cause::Yours(_), _) => Who::Yours(name),
+            _ => Who::Picked { name, version },
         }
     }
 
@@ -342,43 +375,44 @@ impl<'a> Comparison<'a> {
     }
 
     fn switched_off(&self) -> Vec<Off> {
-        let pairs = self.was.iter().enumerate().filter_map(|(new, old)| Some((new, (*old)?)));
-        pairs
-            .filter_map(|(new, old)| {
-                let features: Vec<String> = self.old.packages[old].features.difference(&self.package(new).features).cloned().collect();
+        self.both()
+            .filter_map(|(old, new)| {
                 let package = self.package(new);
+                let features: Vec<String> = self.old.packages[old].features.difference(&package.features).cloned().collect();
                 (!features.is_empty()).then(|| Off { name: package.name.clone(), version: label(package), features })
             })
             .collect()
     }
 
     fn gone(&self) -> Vec<(String, String)> {
-        let kept: HashSet<usize> = self.was.iter().flatten().copied().collect();
-        let gone = self.old.packages.iter().enumerate().filter(|(old, _)| !kept.contains(old));
+        let kept: HashSet<usize> = self.both().map(|(old, _)| old).collect();
+        let gone = self.old.packages.iter().enumerate().filter(|(old, package)| !package.outside && !kept.contains(old));
         gone.map(|(_, package)| (package.name.clone(), label(package))).collect()
     }
 
+    /// Crates in another version. What belongs to the project itself does not count.
+    fn updated_crates(&self) -> impl Iterator<Item = (usize, usize, Update)> + '_ {
+        self.both().filter_map(|(old, new)| Some((old, new, self.update(new)?))).filter(|(_, new, _)| !self.package(*new).local)
+    }
+
     fn updated(&self) -> Vec<Update> {
-        let mut updated: Vec<Update> = (0..self.new.packages.len()).filter_map(|package| self.update(package)).collect();
+        let mut updated: Vec<Update> = self.updated_crates().map(|(_, _, update)| update).collect();
         updated.sort_by(|a, b| a.name.cmp(&b.name));
         updated
     }
 
     fn new_build_scripts(&self) -> Vec<(String, String)> {
         let runs = |package: &Package, expected| self.sources.has_build_script(package) == Some(expected);
-        let updated = (0..self.new.packages.len()).filter(|package| self.update(*package).is_some());
-        updated
-            .filter(|package| {
-                self.was[*package].is_some_and(|old| runs(&self.old.packages[old], false)) && runs(self.package(*package), true)
-            })
-            .map(|package| (self.package(package).name.clone(), label(self.package(package))))
+        self.updated_crates()
+            .filter(|(old, new, _)| runs(&self.old.packages[*old], false) && runs(self.package(*new), true))
+            .map(|(_, new, _)| (self.package(new).name.clone(), label(self.package(new))))
             .collect()
     }
 
     fn twice(&self) -> Vec<(String, Vec<String>)> {
         let count = |packages: &[Package]| {
             let mut versions = BTreeMap::<String, BTreeSet<String>>::new();
-            for package in packages.iter().filter(|package| !package.local) {
+            for package in packages.iter().filter(|package| !package.local && !package.outside) {
                 versions.entry(package.name.clone()).or_default().insert(label(package));
             }
             versions
@@ -454,6 +488,7 @@ mod tests {
                 features: BTreeSet::new(),
                 proc_macro: false,
                 local: false,
+                outside: false,
             })
             .collect()
     }

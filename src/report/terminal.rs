@@ -84,9 +84,7 @@ fn quiet_updates(story: &Story) -> Vec<String> {
         group.features.iter().map(|on| on.way.clone()).chain(group.crates.iter().map(|new| new.way.clone())).flatten().collect::<Vec<_>>()
     };
     let on_the_way: Vec<String> = story.groups.iter().flat_map(ways).collect();
-    let loud = |name: &str, to: &str| {
-        on_the_way.contains(&format!("{name} {to}")) || on_the_way.iter().any(|step| step.starts_with(&format!("{name}/")))
-    };
+    let loud = |name: &str, to: &str| on_the_way.contains(&format!("{name} {to}"));
     let quiet = story.updated.iter().filter(|update| !loud(&update.name, &update.to));
     quiet.map(|update| format!("{} {} → {}", update.name, update.from, update.to)).collect()
 }
@@ -96,8 +94,12 @@ fn print_group(out: &mut String, group: &Group, paint: Paint, paths: bool) {
         Who::Updated(update) => format!("{} {} → {}", paint.bold(&update.name), update.from, paint.bold(&update.to)) + " let in",
         Who::Yours(name) => format!("{} asks for", paint.bold(&format!("Your own {name}"))),
         Who::Picked { name, version } => format!("{} {version}, the same as before, now uses", paint.bold(name)),
+        Who::Outside => format!("{} let in", paint.bold("Something outside this build")),
     };
     let _ = writeln!(out, "\n{title}");
+    if group.who == Who::Outside {
+        let _ = writeln!(out, "  {}", paint.quiet("tests or other platforms ask for it, and resolver 1 switches it on everywhere"));
+    }
     if paths && group.way.len() > 1 {
         let _ = writeln!(out, "  {}", paint.quiet(&format!("it is here because of: {}", group.way.join(" → "))));
     }

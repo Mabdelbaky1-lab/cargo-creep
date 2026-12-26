@@ -12,7 +12,9 @@ print(f"| **All** | **{total('updates')}** | **{total('with_features')}** | **{t
 
 backs = {key: sum(r["way_back"][key] for r in results) for key in ("all", "part", "blocked", "none")}
 print(f"\nThe way back: took all of it away {backs['all']} times, a part {backs['part']} times, blocked by a new requirement {backs['blocked']} times, unknown {backs['none']} times.")
-print(f"Groups without an update behind them: {total('unchanged')}.")
+print(f"Groups without an update behind them: {total('unchanged')}, asked for outside the build: {total('outside')}.")
+print(f"No Cargo.toml changed in {total('without_manifest')} commits. Called yours anyway: {[r['project'] + ' ' + c[:8] for r in results for c in r['wrong_yours']] or 'never'}.")
+print(f"A single updated crate let something in {total('single')} times. Somebody else was blamed: {[r['project'] + ' ' + c[:8] + ' ' + str(w) for r in results for c, w in r['wrong_culprit']] or 'never'}.")
 builds = [build for r in results for build in r["builds"] if build["built"]]
 wrong = [entry for build in builds for entry in build["wrong"]]
 print(f"Compared with {len(builds)} pairs of real builds: {sum(b['crates_compared'] for b in builds)} crates, {len(wrong)} different.")

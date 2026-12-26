@@ -105,6 +105,7 @@ fn who(who: &Who) -> Json {
         },
         Who::Yours(name) => Json::Object(vec![("kind", text("yours")), ("crate", text(name))]),
         Who::Picked { name, version } => Json::Object(vec![("kind", text("unchanged")), ("crate", text(name)), ("version", text(version))]),
+        Who::Outside => Json::Object(vec![("kind", text("outside"))]),
     }
 }
 

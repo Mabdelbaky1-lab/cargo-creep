@@ -2,7 +2,7 @@
 
 mod shelf;
 
-use shelf::{content, Crate, Need, World, NEED};
+use shelf::{content, has, has_not, publish_user, publish_with, Crate, Need, World, NEED};
 
 /// An app that uses net-kit, which uses tide-pool with one small feature. The next net-kit wants all of it.
 fn net_kit_wants_more(name: &str) -> World {
@@ -22,28 +22,6 @@ fn net_kit_wants_more(name: &str) -> World {
     world.publish("paint", "1.0.5", &Crate::default());
     world.publish("net-kit", "0.3.2", &Crate { needs: &needs_pool(&["full"]), ..Crate::default() });
     world
-}
-
-/// A crate that only needs another one, with these features.
-fn publish_user(world: &World, name: &str, version: &str, needs: &str, needed: &str, features: &[&str]) {
-    let needs = [Need { name: needs, version: needed, features, ..NEED }];
-    world.publish(name, version, &Crate { needs: &needs, ..Crate::default() });
-}
-
-fn publish_with(world: &World, name: &str, version: &str, features: &[(&str, &[&str])]) {
-    world.publish(name, version, &Crate { features, ..Crate::default() });
-}
-
-fn has(text: &str, parts: &[&str]) {
-    for part in parts {
-        assert!(text.contains(part), "`{part}` is missing in:\n{text}");
-    }
-}
-
-fn has_not(text: &str, parts: &[&str]) {
-    for part in parts {
-        assert!(!text.contains(part), "`{part}` should not be in:\n{text}");
-    }
 }
 
 #[test]
@@ -358,7 +336,7 @@ fn says_plainly_what_is_missing() {
         assert_eq!(output.status.code(), Some(2));
         String::from_utf8_lossy(&output.stderr).into_owned()
     };
-    has(&complaint(&[]), &["not in a git repository", "cargo creep preview"]);
+    has(&complaint(&[]), &["there is no git repository to compare with", "not a git repository", "cargo creep preview"]);
     world.commit();
     has(&complaint(&["--from", "v9"]), &["git does not know `v9` here"]);
     has(&complaint(&["-p", "nobody"]), &["while looking at HEAD (", "nobody"]);

@@ -80,6 +80,10 @@ def main():
             row = {"commit": commit, "seconds": round(seconds, 2), "error": error}
             if told:
                 groups = told["crept_in"]
+                changed = run(["git", "diff", "--name-only", parents[0], commit], folder).stdout.splitlines()
+                manifests = [name for name in changed if name.endswith("Cargo.toml") or ".cargo/" in name]
+                culprits = {group["because_of"].get("crate") for group in groups}
+                only = {update["crate"] for update in told["updated"]}
                 backs = [(group["way_back"], group) for group in groups if group["because_of"]["kind"] == "updated"]
                 row |= {
                     "updated": len(told["updated"]),
@@ -94,6 +98,13 @@ def main():
                         "none": sum(not w for w, _ in backs),
                     },
                     "unchanged": sum(g["because_of"]["kind"] == "unchanged" for g in groups),
+                    "outside": sum(g["because_of"]["kind"] == "outside" for g in groups),
+                    # Nothing can be yours when no Cargo.toml has changed.
+                    "manifests_changed": bool(manifests),
+                    "wrong_yours": bool(told["asked_for_by_you"]) and not manifests,
+                    # When a single crate was updated, nobody else can be to blame.
+                    "single": len(only) == 1 and bool(culprits),
+                    "wrong_culprit": sorted(map(str, culprits - only)) if len(only) == 1 else [],
                     "example": [
                         {"by": g["because_of"], "features": [[c["crate"], c["features"]] for c in g["features"]][:4]}
                         for g in groups
@@ -129,6 +140,11 @@ def main():
             "with_code_while_building": sum(row["code_while_building"] > 0 for row in updates),
             "way_back": {key: sum(row["way_back"][key] for row in good) for key in ("all", "part", "blocked", "none")},
             "unchanged": sum(row["unchanged"] for row in good),
+            "outside": sum(row["outside"] for row in good),
+            "without_manifest": sum(not row["manifests_changed"] for row in good),
+            "wrong_yours": [row["commit"] for row in good if row["wrong_yours"]],
+            "single": sum(row["single"] for row in good),
+            "wrong_culprit": [[row["commit"], row["wrong_culprit"]] for row in good if row["wrong_culprit"]],
             "median_seconds": statistics.median([row["seconds"] for row in rows]) if rows else 0,
             "slowest": max([row["seconds"] for row in rows], default=0),
             "builds": [row["builds"] for row in good if "builds" in row],

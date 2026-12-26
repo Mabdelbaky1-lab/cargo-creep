@@ -18,7 +18,7 @@ A group:
 
 | Field | What it holds |
 | --- | --- |
-| `because_of` | `kind` is `updated` (with `crate`, `from`, `to`), `yours` (with `crate`) or `unchanged` (with `crate`, `version`) |
+| `because_of` | `kind` is `updated` (with `crate`, `from`, `to`), `yours` (with `crate`), `unchanged` (with `crate`, `version`) or `outside` (tests or another platform asked, and cargo did not say who) |
 | `way` | The way from your project to that crate |
 | `features` | For each crate: `features` that somebody asks for, `through_those` that come along with them, `also_because_of`, and the `way` |
 | `new_crates` | `crate`, `version`, `licence`, `first_of_licence`, `proc_macro`, `build_script` (`null` when the source was not at hand), `also_because_of`, `way` |

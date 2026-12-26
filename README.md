@@ -87,8 +87,8 @@ Put this into the file with instructions for your agent:
 
 ```text
 Before you run `cargo update` or change a version in Cargo.toml, run `cargo creep preview --json`.
-After it, run `cargo creep --json`. If `crept_in` is not empty, tell me what crept in and which crate
-let it in, and ask me before you go on.
+After it, run `cargo creep --json`. If `crept_in` or `new_build_scripts` is not empty, tell me what crept
+in and which crate let it in, and ask me before you go on.
 ```
 
 [What the JSON holds](docs/JSON.md)
@@ -123,7 +123,7 @@ Tried on the newest 40 commits that changed Cargo.lock in each of 12 projects, o
 - **The way back** took away everything in the group all 37 times that one was offered.
 - **Compared with real builds:** for 7 of these updates, `cargo check` ran on both sides. The features of 1,377 crates were the same as in the output of cargo creep, without one difference.
 - **The preview** ran on the newest state of all 12 projects, with up to 310 updates at once. It took between half a second and 17 seconds, and every file stayed as it was.
-- It has 45 tests of its own, with made-up crates in a small registry on the disk. They pass on Linux, macOS and Windows.
+- It has 73 tests of its own, with made-up crates in a small registry on the disk. They pass on Linux, macOS and Windows.
 
 You can [repeat this](.github/workflows/real.yml) or [read the script](tests/real/updates.py).
 
@@ -131,7 +131,7 @@ You can [repeat this](.github/workflows/real.yml) or [read the script](tests/rea
 
 - When a crate is built twice, for your computer and for the target, a feature counts as on if it is on in one of them.
 - It needs a Cargo.lock in both commits. `preview` only needs the one that you have now.
-- Whether a crate from git has a build script. Then the JSON says `null`.
+- With `resolver = "1"`, tests and other platforms can switch on features for everybody. It names the crate behind that when cargo has it at hand, and otherwise says that it came from outside the build.
 - Whether a feature is good or bad. It only makes sure that you hear about it.
 
 ## Other tools

@@ -3,7 +3,7 @@
 use std::{collections::HashSet, fs, process::Command};
 
 use crate::{
-    cargo::{cargo, complaint, run},
+    cargo::{complaint, run},
     cli::Options,
     compare::Comparison,
     problem::{Context, Result},
@@ -75,9 +75,10 @@ fn find_way_back(now: &Snapshot, update: &Update, updated: &[Update], lock: &[u8
 }
 
 fn go_back(now: &Snapshot, update: &Update) -> Command {
-    let mut command = cargo(now.folder());
-    command.args(["update", "--offline", "--precise", &update.from, &format!("{}@{}", update.name, update.to)]);
-    command.arg("--manifest-path").arg(now.manifest());
+    let mut command = now.cargo("update");
+    // The old version was read before, so it is at hand. This is only a try and does not need the network.
+    command.args((!now.offline()).then_some("--offline"));
+    command.args(["--precise", &update.from, &format!("{}@{}", update.name, update.to)]);
     command
 }
 

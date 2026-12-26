@@ -54,6 +54,7 @@ fn print_group(out: &mut String, group: &Group) {
         Who::Updated(update) => format!("**{}** {} → {}", update.name, update.from, update.to),
         Who::Yours(name) => format!("your own **{name}**"),
         Who::Picked { name, version } => format!("**{name}** {version}, unchanged"),
+        Who::Outside => "something outside this build: tests or other platforms, with resolver 1".to_owned(),
     };
     for on in &group.features {
         let mut what = format!("`{}` {}: {}", on.name, on.version, code(&on.asked));

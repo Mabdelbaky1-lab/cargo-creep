@@ -5,14 +5,14 @@
 
 use std::{collections::BTreeSet, fs, path::Path};
 
-/// The folders that a manifest names with `path = "..."`, wherever that stands.
-pub fn paths(manifest: &str) -> Vec<&str> {
+/// The folders that a file names with `path = "..."` or another key, wherever that stands.
+pub fn folders<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
     let mut found = Vec::new();
-    for line in manifest.lines() {
+    for line in text.lines() {
         let mut rest = line;
-        while let Some(at) = rest.find("path") {
+        while let Some(at) = rest.find(key) {
             let word_starts = !rest[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '-');
-            rest = &rest[at + "path".len()..];
+            rest = &rest[at + key.len()..];
             let value = rest.trim_start().strip_prefix('=').map(str::trim_start);
             let quoted = value.and_then(|value| {
                 let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
@@ -45,10 +45,10 @@ pub fn has_build_script(folder: &Path) -> Option<bool> {
     })
 }
 
-/// The name and version that a manifest gives its package.
+/// The name and version that a manifest gives its package. The version can stand in the workspace instead.
 pub fn name_and_version(manifest: &str) -> Option<(&str, &str)> {
-    let text = |key| Some(in_package(manifest, key)?.trim_matches('"'));
-    Some((text("name")?, text("version")?))
+    let text = |key| Some(unquoted(in_package(manifest, key)?));
+    Some((text("name")?, text("version").unwrap_or_default()))
 }
 
 fn in_package<'a>(manifest: &'a str, key: &str) -> Option<&'a str> {
@@ -61,21 +61,60 @@ fn in_package<'a>(manifest: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|line| Some(line.strip_prefix(key)?.trim_start().strip_prefix('=')?.trim()))
 }
 
-/// The features that open an optional dependency on another package, by the way the manifest is written.
-pub fn openers(manifest: &str, wanted: &str) -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
-    let mut features: Vec<(String, Vec<String>)> = Vec::new();
+/// When a package uses another one, by the way its manifest is written.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Opening {
+    Always,
+    /// The dependency is optional. These features switch it on.
+    By(BTreeSet<String>),
+    /// The manifest is not at hand, or it does not name the dependency.
+    Unknown,
+}
+
+struct Dependency {
+    /// The name in this manifest, and the real name of the package.
+    key: String,
+    package: String,
+    optional: bool,
+}
+
+pub fn opening(manifest: &str, wanted: &str) -> Opening {
+    let (dependencies, features) = dependencies_and_features(manifest);
+    let uses: Vec<&Dependency> = dependencies.iter().filter(|dependency| dependency.package == wanted).collect();
+    if uses.is_empty() {
+        return Opening::Unknown;
+    }
+    if uses.iter().any(|dependency| !dependency.optional) {
+        return Opening::Always;
+    }
+    let keys: BTreeSet<&str> = uses.iter().map(|dependency| dependency.key.as_str()).collect();
+    let opens = |value: &String| {
+        // `name?/feature` only adds a feature when somebody else has opened the dependency.
+        let name = value.split_once('/').map_or(value.as_str(), |(name, _)| name);
+        keys.contains(name.strip_prefix("dep:").unwrap_or(name))
+    };
+    let named = features.iter().filter(|(_, list)| list.iter().any(opens)).map(|(name, _)| name.clone());
+    // An optional dependency without `dep:` anywhere is a feature of its own.
+    Opening::By(named.chain(keys.iter().map(|key| (*key).to_owned())).collect())
+}
+
+type Features = Vec<(String, Vec<String>)>;
+
+fn dependencies_and_features(manifest: &str) -> (Vec<Dependency>, Features) {
+    let mut dependencies: Vec<Dependency> = Vec::new();
+    let mut features = Features::new();
     let mut section = "";
     for line in manifest.lines().map(str::trim) {
         if let Some(header) = line.strip_prefix('[').filter(|_| line.ends_with(']') && !line.contains('=')) {
             section = header.trim_end_matches(']');
-            // [dependencies.name] and [target.'cfg(unix)'.dependencies.name]
-            if let Some((_, key)) = section.rsplit_once("dependencies.") {
-                keys.insert((unquoted(key).to_owned(), unquoted(key).to_owned()));
+            // [dependencies.name] and [target.'cfg(unix)'.dependencies.name]. What only tests use does not count.
+            if let Some((_, key)) = section.rsplit_once("dependencies.").filter(|_| !section.contains("dev-dependencies")) {
+                let key = unquoted(key).to_owned();
+                dependencies.push(Dependency { package: key.clone(), key, optional: false });
             }
             continue;
         }
-        let assignment = line.split_once('=').map(|(key, value)| (unquoted(key.trim()), value));
+        let assignment = line.split_once('=').map(|(key, value)| (unquoted(key.trim()), value.trim()));
         if section == "features" {
             if let Some((name, _)) = assignment {
                 features.push((name.to_owned(), Vec::new()));
@@ -84,24 +123,21 @@ pub fn openers(manifest: &str, wanted: &str) -> BTreeSet<String> {
             if let Some((_, list)) = features.last_mut() {
                 list.extend(values.split('"').skip(1).step_by(2).map(str::to_owned));
             }
-        } else if let (Some((_, key)), Some(("package", value))) = (section.rsplit_once("dependencies."), assignment) {
-            // The dependency has another name here than on crates.io.
-            keys.remove(&(unquoted(key).to_owned(), unquoted(key).to_owned()));
-            keys.insert((unquoted(key).to_owned(), unquoted(value.trim()).to_owned()));
+        } else if section.contains("dev-dependencies") {
+        } else if section.contains("dependencies.") {
+            match (dependencies.last_mut(), assignment) {
+                // The dependency has another name here than on crates.io.
+                (Some(dependency), Some(("package", name))) => unquoted(name).clone_into(&mut dependency.package),
+                (Some(dependency), Some(("optional", value))) => dependency.optional = value == "true",
+                _ => {}
+            }
         } else if let (true, Some((key, value))) = (section.ends_with("dependencies"), assignment) {
             let renamed = value.split_once("package").and_then(|(_, rest)| rest.split('"').nth(1));
-            keys.insert((key.to_owned(), renamed.unwrap_or(key).to_owned()));
+            let optional = value.replace(' ', "").contains("optional=true");
+            dependencies.push(Dependency { key: key.to_owned(), package: renamed.unwrap_or(key).to_owned(), optional });
         }
     }
-    let keys: BTreeSet<String> = keys.into_iter().filter(|(_, package)| package == wanted).map(|(key, _)| key).collect();
-    let opens = |value: &String| {
-        // `name?/feature` only adds a feature when somebody else has opened the dependency.
-        let name = value.split_once('/').map_or(value.as_str(), |(name, _)| name);
-        keys.contains(name.strip_prefix("dep:").unwrap_or(name))
-    };
-    let named = features.iter().filter(|(_, list)| list.iter().any(opens)).map(|(name, _)| name.clone());
-    // An optional dependency without `dep:` anywhere is a feature of its own.
-    named.chain(keys.iter().cloned()).collect()
+    (dependencies, features)
 }
 
 fn unquoted(text: &str) -> &str {
@@ -140,7 +176,7 @@ xpath = "1"
 [dependencies.extra]
 path='extra'
 "#;
-        assert_eq!(paths(manifest), ["../core", "extra"]);
+        assert_eq!(folders(manifest, "path"), ["../core", "extra"]);
     }
 
     #[test]
@@ -169,14 +205,24 @@ optional = true
 [target."cfg(unix)".dependencies.motor]
 version = "1"
 package = "engine-two"
+optional = true
+[dependencies]
+plain = "1"
+extra = { version = "1", package = "engine-three", optional = true }
+[dependencies.both]
+version = "1"
+optional = true
+[build-dependencies.both]
+version = "1"
 [dev-dependencies]
-extra = { version = "1", package = "engine-three" }
+tester = "1"
 "#;
-        let openers = |wanted| openers(manifest, wanted).into_iter().collect::<Vec<_>>();
-        assert_eq!(openers("engine"), ["engine", "fast", "faster"]);
-        assert_eq!(openers("engine-two"), ["motor", "short"]);
-        assert_eq!(openers("engine-three"), ["extra"]);
-        assert_eq!(openers("motor"), [""; 0]);
+        let by = |features: &[&str]| Opening::By(features.iter().map(|feature| (*feature).to_owned()).collect());
+        assert_eq!(opening(manifest, "engine"), by(&["engine", "fast", "faster"]));
+        assert_eq!(opening(manifest, "engine-two"), by(&["motor", "short"]));
+        assert_eq!(opening(manifest, "engine-three"), by(&["extra"]));
+        assert_eq!((opening(manifest, "plain"), opening(manifest, "both")), (Opening::Always, Opening::Always));
+        assert_eq!((opening(manifest, "tester"), opening(manifest, "motor")), (Opening::Unknown, Opening::Unknown));
     }
 
     #[test]

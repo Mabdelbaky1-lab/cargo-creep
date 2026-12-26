@@ -25,4 +25,5 @@ runs:
         ARGS: ${{ inputs.args }}
       run: |
         read -ra args <<< "$ARGS"
-        "$RUNNER_TEMP/cargo-creep/bin/cargo-creep" --from "$FROM" --markdown ${args[@]+"${args[@]}"} | tee -a "$GITHUB_STEP_SUMMARY"
+        # Started by cargo, so that it uses the toolchain that the project asks for.
+        PATH="$RUNNER_TEMP/cargo-creep/bin:$PATH" cargo creep --from "$FROM" --markdown ${args[@]+"${args[@]}"} | tee -a "$GITHUB_STEP_SUMMARY"

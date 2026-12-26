@@ -1,6 +1,6 @@
 //! A small world for the tests: a project in a git repository, and a registry on the disk with invented
 //! crates in place of crates.io. Nothing here touches the network or the cargo folder of the user.
-#![allow(clippy::pedantic)]
+#![allow(clippy::pedantic, dead_code)]
 
 mod sha256;
 
@@ -18,6 +18,7 @@ pub struct Crate<'a> {
     pub needs: &'a [Need<'a>],
     pub build_script: bool,
     pub licence: &'a str,
+    pub proc_macro: bool,
 }
 
 /// `Need { name: "pool", version: "1", ..NEED }`
@@ -26,9 +27,16 @@ pub struct Need<'a> {
     pub version: &'a str,
     pub features: &'a [&'a str],
     pub optional: bool,
+    /// The name of the dependency in the manifest, when it is another one.
+    pub key: &'a str,
+    /// default-features = false
+    pub bare: bool,
+    pub target: &'a str,
+    pub kind: &'a str,
 }
 
-pub const NEED: Need<'static> = Need { name: "", version: "1", features: &[], optional: false };
+pub const NEED: Need<'static> =
+    Need { name: "", version: "1", features: &[], optional: false, key: "", bare: false, target: "", kind: "normal" };
 
 pub struct World {
     folder: PathBuf,
@@ -68,14 +76,29 @@ impl World {
         for (feature, list) in &features {
             manifest += &format!("{feature} = {list}\n");
         }
-        manifest += "[dependencies]\n";
         let mut needs = Vec::new();
         for need in about.needs {
             let (name, req, features, optional) = (need.name, need.version, strings(need.features), need.optional);
-            manifest += &format!("{name} = {{ version = \"{req}\", features = {features}, optional = {optional} }}\n");
+            let key = if need.key.is_empty() { name } else { need.key };
+            let table = match need.kind {
+                "build" => "build-dependencies",
+                _ => "dependencies",
+            };
+            let table = if need.target.is_empty() { table.to_owned() } else { format!("target.'{}'.{table}", need.target) };
+            manifest += &format!(
+                "[{table}.{key}]\npackage = \"{name}\"\nversion = \"{req}\"\nfeatures = {features}\noptional = {optional}\ndefault-features = {}\n",
+                !need.bare
+            );
+            let target = if need.target.is_empty() { "null".to_owned() } else { format!("{:?}", need.target) };
+            let package = if need.key.is_empty() { String::new() } else { format!(r#""package":"{name}","#) };
+            let req = if req.starts_with(|c: char| c.is_ascii_digit()) { format!("^{req}") } else { req.to_owned() };
             needs.push(format!(
-                r#"{{"name":"{name}","req":"^{req}","features":{features},"optional":{optional},"default_features":true,"target":null,"kind":"normal"}}"#
+                r#"{{"name":"{key}",{package}"req":"{req}","features":{features},"optional":{optional},"default_features":{},"target":{target},"kind":"{}"}}"#,
+                !need.bare, need.kind
             ));
+        }
+        if about.proc_macro {
+            manifest += "[lib]\nproc-macro = true\n";
         }
         self.write(&format!("stock/{folder}/Cargo.toml"), &manifest);
         self.write(&format!("stock/{folder}/src/lib.rs"), "");
@@ -152,7 +175,11 @@ impl World {
 
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
-        command.current_dir(self.path("work/app")).env("CARGO_HOME", self.path("cargo-home")).env_remove("CARGO_TARGET_DIR");
+        command
+            .current_dir(self.path("work/app"))
+            .env("CARGO_HOME", self.path("cargo-home"))
+            .env("XDG_CACHE_HOME", self.path("cache"))
+            .env_remove("CARGO_TARGET_DIR");
         command
     }
 }
@@ -177,4 +204,28 @@ fn strings(words: &[&str]) -> String {
 
 fn pairs(features: &[(&str, &[&str])]) -> Vec<(String, String)> {
     features.iter().map(|(name, list)| ((*name).to_owned(), strings(list))).collect()
+}
+
+/// The output holds all of these, in any order.
+pub fn has(text: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(text.contains(part), "`{part}` is missing in:\n{text}");
+    }
+}
+
+pub fn has_not(text: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(!text.contains(part), "`{part}` should not be in:\n{text}");
+    }
+}
+
+/// A crate with these features and nothing else.
+pub fn publish_with(world: &World, name: &str, version: &str, features: &[(&str, &[&str])]) {
+    world.publish(name, version, &Crate { features, ..Crate::default() });
+}
+
+/// A crate that only needs another one, with these features.
+pub fn publish_user(world: &World, name: &str, version: &str, needs: &str, needed: &str, features: &[&str]) {
+    let needs = [Need { name: needs, version: needed, features, ..NEED }];
+    world.publish(name, version, &Crate { needs: &needs, ..Crate::default() });
 }

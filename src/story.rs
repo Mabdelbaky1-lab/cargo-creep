@@ -33,6 +33,8 @@ pub enum Who {
     Yours(String),
     /// The same version as before now uses another copy of a crate.
     Picked { name: String, version: String },
+    /// Something that this build does not use: tests, or another platform.
+    Outside,
 }
 
 #[derive(Debug)]

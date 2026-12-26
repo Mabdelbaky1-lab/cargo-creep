@@ -68,6 +68,7 @@ fn who(who: &Who) -> String {
         Who::Updated(update) => format!("{} {}", update.name, update.to),
         Who::Yours(name) => format!("your own {name}"),
         Who::Picked { name, version } => format!("{name} {version}"),
+        Who::Outside => "something outside this build".to_owned(),
     }
 }
 
