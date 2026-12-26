@@ -1,0 +1,28 @@
+name: cargo creep
+description: Shows in a pull request which Cargo features crept in, and which crate let them in
+author: Mohamed Abdelbaky
+branding:
+  icon: eye
+  color: orange
+inputs:
+  from:
+    description: The commit to compare with. In a pull request, HEAD^1 is the branch it goes into.
+    default: HEAD^1
+  args:
+    description: "More options, for example: --deny build-scripts"
+    default: ""
+runs:
+  using: composite
+  steps:
+    # It is built from the source that you see here. Without dependencies that takes a few seconds.
+    - shell: bash
+      env:
+        SOURCE: ${{ github.action_path }}
+      run: cargo install --quiet --locked --path "$SOURCE" --root "$RUNNER_TEMP/cargo-creep"
+    - shell: bash
+      env:
+        FROM: ${{ inputs.from }}
+        ARGS: ${{ inputs.args }}
+      run: |
+        read -ra args <<< "$ARGS"
+        "$RUNNER_TEMP/cargo-creep/bin/cargo-creep" --from "$FROM" --markdown ${args[@]+"${args[@]}"} | tee -a "$GITHUB_STEP_SUMMARY"
