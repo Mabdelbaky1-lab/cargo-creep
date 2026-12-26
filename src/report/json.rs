@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::story::{Group, New, On, Story, Update, Who};
+use crate::story::{Group, New, On, Story, Update, WayBack, Who};
 
 enum Json {
     Text(String),
@@ -54,9 +54,13 @@ pub fn print(story: &Story) -> String {
 }
 
 fn group(group: &Group) -> Json {
-    let way_back = group.way_back.as_ref().map_or(Json::Unknown, |way| {
-        Json::Object(vec![("command", text(&way.command)), ("takes_away", Json::Number(way.takes_away)), ("of", Json::Number(way.of))])
-    });
+    let way_back = match &group.way_back {
+        Some(WayBack::Tried { commands, takes_away, of }) => {
+            Json::Object(vec![("commands", texts(commands)), ("takes_away", Json::Number(*takes_away)), ("of", Json::Number(*of))])
+        }
+        Some(WayBack::Blocked { by, yours }) => Json::Object(vec![("blocked_by", text(by)), ("yours", Json::Yes(*yours))]),
+        None => Json::Unknown,
+    };
     Json::Object(vec![
         ("because_of", who(&group.who)),
         ("way", texts(&group.way)),

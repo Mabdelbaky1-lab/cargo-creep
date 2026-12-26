@@ -10,8 +10,8 @@ for r in results:
 total = lambda key: sum(result[key] for result in results)
 print(f"| **All** | **{total('updates')}** | **{total('with_features')}** | **{total('with_code_while_building')}** | **{total('errors')}** | |")
 
-backs = {key: sum(r["way_back"][key] for r in results) for key in ("all", "part", "none")}
-print(f"\nThe way back took all of it away {backs['all']} times, a part {backs['part']} times, and there was none {backs['none']} times.")
+backs = {key: sum(r["way_back"][key] for r in results) for key in ("all", "part", "blocked", "none")}
+print(f"\nThe way back: took all of it away {backs['all']} times, a part {backs['part']} times, blocked by a new requirement {backs['blocked']} times, unknown {backs['none']} times.")
 print(f"Groups without an update behind them: {total('unchanged')}.")
 builds = [build for r in results for build in r["builds"] if build["built"]]
 wrong = [entry for build in builds for entry in build["wrong"]]

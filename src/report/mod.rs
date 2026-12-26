@@ -4,7 +4,7 @@ pub mod json;
 pub mod markdown;
 pub mod terminal;
 
-use crate::story::{New, Story, Who};
+use crate::story::{New, Story, WayBack, Who};
 
 fn count(number: usize, one: &str) -> String {
     if number == 1 {
@@ -82,6 +82,16 @@ fn remarks(new: &New) -> Vec<String> {
         remarks.push(if new.licence.is_empty() { "names no licence".to_owned() } else { format!("first crate under {}", new.licence) });
     }
     remarks
+}
+
+/// What the tried command does, or who stands in its way.
+fn effect(way_back: &WayBack) -> String {
+    match way_back {
+        WayBack::Tried { takes_away, of, .. } if takes_away == of => "tried on a copy: takes all of it away".to_owned(),
+        WayBack::Tried { takes_away, of, .. } => format!("tried on a copy: takes {takes_away} of {of} away"),
+        WayBack::Blocked { by, yours: true } => format!("only over Cargo.toml, because your own {by} asks for the new version"),
+        WayBack::Blocked { by, yours: false } => format!("not with cargo update alone, because {by} asks for the new version"),
+    }
 }
 
 fn also(others: &[Who]) -> Option<String> {

@@ -79,13 +79,13 @@ pub struct Off {
     pub features: Vec<String>,
 }
 
-/// A command that was tried on a copy.
 #[derive(Debug, PartialEq, Eq)]
-pub struct WayBack {
-    pub command: String,
-    /// How many of the things in the group it takes away, and how many there are.
-    pub takes_away: usize,
-    pub of: usize,
+pub enum WayBack {
+    /// Commands that were tried on a copy, how many of the things in the group they take away, and how many
+    /// there are.
+    Tried { commands: Vec<String>, takes_away: usize, of: usize },
+    /// The old version is not possible any more, because this package asks for the new one.
+    Blocked { by: String, yours: bool },
 }
 
 impl Story {

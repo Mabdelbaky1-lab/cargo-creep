@@ -186,6 +186,52 @@ fn only_the_feature_that_opens_a_dependency_is_blamed_for_it() {
     has_not(&told, &["also wanted by"]);
 }
 
+/// `table` draws with `grid`, and `grid` has one thing more on by default in its next big version.
+fn table_takes_a_big_step(name: &str) -> World {
+    let world = World::new(name);
+    publish_with(&world, "grid", "0.1.0", &[("default", &[]), ("fast", &[])]);
+    publish_user(&world, "table", "0.1.0", "grid", "0.1", &[]);
+    world.app("[dependencies]\ntable = \"0.1\"\n");
+    world.commit();
+    publish_with(&world, "grid", "0.2.0", &[("default", &["fast"]), ("fast", &[])]);
+    publish_user(&world, "table", "0.2.0", "grid", "0.2", &[]);
+    world.app("[dependencies]\ntable = \"0.2\"\n");
+    world.cargo(&["update"]);
+    world
+}
+
+#[test]
+fn a_big_step_is_blamed_on_the_crate_that_asked_for_it() {
+    let world = table_takes_a_big_step("step");
+    let told = world.told(&["--paths"]);
+    has(&told, &["table 0.1.0 → 0.2.0 let in", "grid 0.2.0  + fast", "table 0.2.0 → grid 0.2.0 → grid/default → grid/fast"]);
+    has_not(&told, &["grid 0.1.0 → 0.2.0 let in", "Updated without letting anything in"]);
+}
+
+#[test]
+fn says_who_stands_in_the_way_back() {
+    let world = table_takes_a_big_step("blocked");
+    has(&world.told(&[]), &["The way back: only over Cargo.toml, because your own app asks for the new version"]);
+    has(&world.told(&["--json"]), &["\"blocked_by\": \"app\""]);
+}
+
+#[test]
+fn the_way_back_can_lead_over_another_crate() {
+    let world = World::new("over");
+    publish_with(&world, "inner", "1.0.0", &[("default", &[]), ("fast", &[])]);
+    publish_user(&world, "outer", "1.0.0", "inner", "1", &[]);
+    world.app("[dependencies]\nouter = \"1\"\n");
+    world.commit();
+    publish_with(&world, "inner", "1.0.1", &[("default", &["fast"]), ("fast", &[])]);
+    publish_user(&world, "outer", "1.0.1", "inner", "1.0.1", &[]);
+    world.cargo(&["update"]);
+    let told = world.told(&[]);
+    has(
+        &told,
+        &["inner 1.0.0 → 1.0.1 let in", "The way back: cargo update outer --precise 1.0.0 && cargo update inner --precise 1.0.0  (tried on a copy: takes all of it away)"],
+    );
+}
+
 #[test]
 fn two_versions_of_a_crate_are_kept_apart() {
     let world = World::new("versions");
@@ -286,7 +332,8 @@ fn json_and_markdown_tell_the_same() {
             "\"format\": 1",
             "\"kind\": \"updated\"",
             "\"crate\": \"net-kit\"",
-            "\"command\": \"cargo update net-kit --precise 0.3.1\"",
+            "\"commands\": [",
+            "\"cargo update net-kit --precise 0.3.1\"",
             "\"build_script\": true",
         ],
     );

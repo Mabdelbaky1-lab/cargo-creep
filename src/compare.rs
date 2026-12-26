@@ -125,7 +125,7 @@ impl<'a> Comparison<'a> {
             let mut parents = self.new.parents(&node).peekable();
             if parents.peek().is_none() {
                 // Nobody asks for it: a package of the workspace, or a feature from the command line.
-                ends.push((Cause::Yours(node.package()), node.clone()));
+                ends.push((Cause::Yours(node.package()), vec![node.clone()]));
             }
             for parent in parents {
                 if self.is_new(parent) {
@@ -134,24 +134,26 @@ impl<'a> Comparison<'a> {
                 }
                 let package = parent.package();
                 if self.package(package).local {
-                    ends.push((Cause::Yours(package), parent.clone()));
+                    ends.push((Cause::Yours(package), vec![parent.clone()]));
                 } else if self.update(package).is_some() {
-                    ends.push((Cause::Updated(package), parent.clone()));
+                    ends.extend(self.who_moved(package).into_iter().map(|(cause, mut way)| {
+                        way.push(parent.clone());
+                        (cause, way)
+                    }));
                 } else {
                     // The same crate as before. One of its features that is new has opened an optional
                     // dependency, or cargo has picked another version for it.
                     let opened = self.opened_by(package, self.package(node.package()));
                     if opened.is_empty() {
-                        ends.push((Cause::Picked(package), parent.clone()));
+                        ends.push((Cause::Picked(package), vec![parent.clone()]));
                     }
                     for feature in opened {
                         follow(feature, &mut open);
                     }
                 }
             }
-            for (cause, first) in ends {
+            for (cause, mut way) in ends {
                 causes.entry(cause).or_insert_with(|| {
-                    let mut way = vec![first];
                     let mut step = Some(&node);
                     while let Some(node) = step {
                         if way.last() != Some(node) {
@@ -164,6 +166,37 @@ impl<'a> Comparison<'a> {
             }
         }
         causes
+    }
+
+    /// Who is behind the new version of a package. A compatible version can come by itself. A big step only
+    /// happens when those who use the package ask for it, so then the cause is further up. Gives the way
+    /// down from each cause.
+    fn who_moved(&self, package: usize) -> Vec<(Cause, Vec<Node>)> {
+        let mut found = Vec::new();
+        let mut seen = HashSet::from([package]);
+        let mut open = VecDeque::from([vec![package]]);
+        while let Some(way) = open.pop_front() {
+            let at = way[0];
+            let above = self.packages_above(at);
+            let stands = |above: &usize| self.package(*above).local || (self.was[*above].is_some() && self.update(*above).is_none());
+            let cause = match self.was[at] {
+                _ if self.package(at).local => Some(Cause::Yours(at)),
+                None => None,
+                Some(_) if self.update(at).is_none() => Some(Cause::Picked(at)),
+                Some(old) if compatible(&self.old.packages[old].version) == compatible(&self.package(at).version) => {
+                    Some(Cause::Updated(at))
+                }
+                Some(_) => (above.is_empty() || above.iter().any(stands)).then_some(Cause::Updated(at)),
+            };
+            match cause {
+                Some(cause) => found.push((cause, way.into_iter().map(Node::Package).collect())),
+                None => open.extend(above.into_iter().filter(|above| seen.insert(*above)).map(|above| [&[above], way.as_slice()].concat())),
+            }
+        }
+        if found.is_empty() {
+            found.push((Cause::Updated(package), vec![Node::Package(package)]));
+        }
+        found
     }
 
     /// Every thing goes to one cause: to the project itself when it asked for it, and otherwise to the crate
@@ -404,7 +437,7 @@ fn label(package: &Package) -> String {
 
 /// `MIT OR Apache-2.0` and the older `MIT/Apache-2.0` leave the choice.
 fn alternatives(licence: &str) -> impl Iterator<Item = &str> {
-    licence.split(" OR ").flat_map(|part| part.split('/')).map(|part| part.trim_matches(['(', ')', ' ']))
+    licence.split(" OR ").flat_map(|part| part.split('/')).map(|part| part.trim_matches(|c| "() ".contains(c)))
 }
 
 #[cfg(test)]

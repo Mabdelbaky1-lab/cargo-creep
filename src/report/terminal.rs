@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use super::{also, headline, list, remarks, shortened, updates};
+use super::{also, effect, headline, list, remarks, shortened, updates};
 use crate::story::{Group, New, On, Story, WayBack, Who};
 
 /// Colours, or none when the output goes into a file.
@@ -76,8 +76,13 @@ pub fn print(story: &Story, paint: Paint, paths: bool) -> String {
 }
 
 fn quiet_updates(story: &Story) -> Vec<String> {
+    // Whoever stands on the way to something new did let it through.
+    let ways = |group: &Group| {
+        group.features.iter().map(|on| on.way.clone()).chain(group.crates.iter().map(|new| new.way.clone())).flatten().collect::<Vec<_>>()
+    };
+    let on_the_way: Vec<String> = story.groups.iter().flat_map(ways).collect();
     let loud = |name: &str, to: &str| {
-        story.groups.iter().any(|group| matches!(&group.who, Who::Updated(update) if update.name == name && update.to == to))
+        on_the_way.contains(&format!("{name} {to}")) || on_the_way.iter().any(|step| step.starts_with(&format!("{name}/")))
     };
     let quiet = story.updated.iter().filter(|update| !loud(&update.name, &update.to));
     quiet.map(|update| format!("{} {} → {}", update.name, update.from, update.to)).collect()
@@ -101,9 +106,15 @@ fn print_group(out: &mut String, group: &Group, paint: Paint, paths: bool) {
     }
     print_crates(out, &group.crates, width, paint, paths);
 
-    if let Some(WayBack { command, takes_away, of }) = &group.way_back {
-        let effect = if takes_away == of { "takes all of it away".to_owned() } else { format!("takes {takes_away} of {of} away") };
-        let _ = writeln!(out, "  The way back: {}  {}", paint.command(command), paint.quiet(&format!("(tried on a copy: {effect})")));
+    match &group.way_back {
+        Some(way @ WayBack::Tried { commands, .. }) => {
+            let _ =
+                writeln!(out, "  The way back: {}  {}", paint.command(&commands.join(" && ")), paint.quiet(&format!("({})", effect(way))));
+        }
+        Some(way) => {
+            let _ = writeln!(out, "  {}", paint.quiet(&format!("The way back: {}", effect(way))));
+        }
+        None => {}
     }
 }
 

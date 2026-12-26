@@ -105,7 +105,7 @@ pub fn openers(manifest: &str, wanted: &str) -> BTreeSet<String> {
 }
 
 fn unquoted(text: &str) -> &str {
-    text.trim_matches(['"', '\''])
+    text.trim_matches(|c| c == '"' || c == '\'')
 }
 
 /// All packages of a Cargo.lock with their versions.

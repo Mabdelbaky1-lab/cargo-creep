@@ -2,8 +2,8 @@
 
 use std::fmt::Write;
 
-use super::{also, headline, list, remarks, shortened, updates};
-use crate::story::{Group, Story, Who};
+use super::{also, effect, headline, list, remarks, shortened, updates};
+use crate::story::{Group, Story, WayBack, Who};
 
 pub fn print(story: &Story) -> String {
     let mut out = String::new();
@@ -65,13 +65,14 @@ fn print_group(out: &mut String, group: &Group) {
         let _ = writeln!(out, "| {who} | new crate `{}` {} | {} |", new.name, new.version, good_to_know.join(", "));
         who.clear();
     }
-    if let Some(way_back) = &group.way_back {
-        let effect = if way_back.takes_away == way_back.of {
-            "takes all of it away".to_owned()
-        } else {
-            format!("takes {} of {} away", way_back.takes_away, way_back.of)
-        };
-        let _ = writeln!(out, "| | The way back: `{}` | tried on a copy: {effect} |", way_back.command);
+    match &group.way_back {
+        Some(way @ WayBack::Tried { commands, .. }) => {
+            let _ = writeln!(out, "| | The way back: `{}` | {} |", commands.join(" && "), effect(way));
+        }
+        Some(way) => {
+            let _ = writeln!(out, "| | The way back | {} |", effect(way));
+        }
+        None => {}
     }
 }
 
