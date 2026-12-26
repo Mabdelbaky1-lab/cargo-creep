@@ -4,6 +4,8 @@ pub mod json;
 pub mod markdown;
 pub mod terminal;
 
+use std::collections::BTreeMap;
+
 use crate::story::{New, Story, WayBack, Who};
 
 fn count(number: usize, one: &str) -> String {
@@ -69,19 +71,31 @@ fn who(who: &Who) -> String {
     }
 }
 
-/// What is worth knowing about a new crate.
-fn remarks(new: &New) -> Vec<String> {
+/// What a new crate does while the project is built.
+fn remarks(new: &New) -> Vec<&'static str> {
     let mut remarks = Vec::new();
     if new.build_script == Some(true) {
-        remarks.push("runs a build script".to_owned());
+        remarks.push("runs a build script");
     }
     if new.proc_macro {
-        remarks.push("runs inside the compiler (proc macro)".to_owned());
-    }
-    if new.first_of_licence {
-        remarks.push(if new.licence.is_empty() { "names no licence".to_owned() } else { format!("first crate under {}", new.licence) });
+        remarks.push("runs inside the compiler (proc macro)");
     }
     remarks
+}
+
+/// Licences that no crate in the build had before, each with the crates that brought it.
+fn new_licences(story: &Story) -> Vec<String> {
+    let mut found = BTreeMap::<&str, Vec<String>>::new();
+    for new in story.groups.iter().flat_map(|group| &group.crates).filter(|new| new.first_of_licence) {
+        found.entry(&new.licence).or_default().push(format!("{} {}", new.name, new.version));
+    }
+    found
+        .into_iter()
+        .map(|(licence, crates)| match licence {
+            "" => format!("no licence named by {}", shortened(&crates, 2)),
+            _ => format!("{licence}, with {}", shortened(&crates, 2)),
+        })
+        .collect()
 }
 
 /// What the tried command does, or who stands in its way.

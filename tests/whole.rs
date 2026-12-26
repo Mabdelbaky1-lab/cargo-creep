@@ -263,7 +263,8 @@ fn a_second_copy_of_a_crate_is_pointed_out() {
         &world.told(&[]),
         &[
             "kit 1.0.0 → 1.0.1 let in",
-            "pool 2.0.0  + new crate, first crate under MPL-2.0",
+            "pool 2.0.0  + new crate",
+            "New licence in your build: MPL-2.0, with pool 2.0.0",
             "More than once in your build now: pool 1.0.0 and 2.0.0",
         ],
     );

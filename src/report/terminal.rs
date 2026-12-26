@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use super::{also, effect, headline, list, remarks, shortened, updates};
+use super::{also, effect, headline, list, new_licences, remarks, shortened, updates};
 use crate::story::{Group, New, On, Story, WayBack, Who};
 
 /// Colours, or none when the output goes into a file.
@@ -56,6 +56,9 @@ pub fn print(story: &Story, paint: Paint, paths: bool) -> String {
     }
     for (name, versions) in &story.twice {
         let _ = writeln!(rest, "{} {name} {}", paint.bold("More than once in your build now:"), list(versions));
+    }
+    for licence in new_licences(story) {
+        let _ = writeln!(rest, "{} {licence}", paint.bold("New licence in your build:"));
     }
     let quiet: Vec<String> = quiet_updates(story);
     if !quiet.is_empty() {
@@ -132,15 +135,14 @@ fn print_features(out: &mut String, on: &On, width: usize, paint: Paint, paths: 
 }
 
 fn print_crates(out: &mut String, crates: &[New], width: usize, paint: Paint, paths: bool) {
-    // Crates with a remark get a line of their own. Many others share one.
-    let share: Vec<&New> = crates.iter().filter(|new| remarks(new).is_empty() && !paths).collect();
-    let share = if share.len() > 4 { share } else { Vec::new() };
-    for new in crates.iter().filter(|new| !share.iter().any(|other| std::ptr::eq(*other, *new))) {
+    // What runs code while building comes first, each with a line of its own. Many others share one.
+    let (loud, quiet): (Vec<&New>, Vec<&New>) = crates.iter().partition(|new| !remarks(new).is_empty());
+    let share = quiet.len() > 4 && !paths;
+    for new in loud.iter().chain(quiet.iter().filter(|_| !share)) {
         let name = format!("{} {}", new.name, new.version);
-        let remarks = remarks(new);
         let mut text = paint.fresh("+ new crate");
-        if !remarks.is_empty() {
-            let _ = write!(text, ", {}", paint.warn(&list(&remarks)));
+        if !remarks(new).is_empty() {
+            let _ = write!(text, ", {}", paint.warn(&list(&remarks(new))));
         }
         if let Some(also) = also(&new.also) {
             let _ = write!(text, "  {}", paint.quiet(&format!("({also})")));
@@ -148,9 +150,10 @@ fn print_crates(out: &mut String, crates: &[New], width: usize, paint: Paint, pa
         let _ = writeln!(out, "  {name:width$}  {text}");
         print_way(out, &new.way, paint, paths);
     }
-    if !share.is_empty() {
-        let names: Vec<String> = share.iter().map(|new| format!("{} {}", new.name, new.version)).collect();
-        let _ = writeln!(out, "  {} {}", paint.fresh(&format!("+ {} more new crates:", share.len())), shortened(&names, 10));
+    if share {
+        let names: Vec<String> = quiet.iter().map(|new| format!("{} {}", new.name, new.version)).collect();
+        let more = if loud.is_empty() { "" } else { "more " };
+        let _ = writeln!(out, "  {} {}", paint.fresh(&format!("+ {} {more}new crates:", quiet.len())), shortened(&names, 8));
     }
 }
 

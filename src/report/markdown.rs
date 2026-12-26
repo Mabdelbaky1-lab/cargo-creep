@@ -2,8 +2,8 @@
 
 use std::fmt::Write;
 
-use super::{also, effect, headline, list, remarks, shortened, updates};
-use crate::story::{Group, Story, WayBack, Who};
+use super::{also, effect, headline, list, new_licences, remarks, shortened, updates};
+use crate::story::{Group, New, Story, WayBack, Who};
 
 pub fn print(story: &Story) -> String {
     let mut out = String::new();
@@ -22,6 +22,9 @@ pub fn print(story: &Story) -> String {
     }
     for (name, versions) in &story.twice {
         let _ = writeln!(out, "- **{name}** is in the build more than once now: {}", list(versions));
+    }
+    for licence in new_licences(story) {
+        let _ = writeln!(out, "- New licence in the build: {licence}");
     }
     for off in &story.switched_off {
         let _ = writeln!(out, "- Switched off in **{}** {}: {}", off.name, off.version, code(&off.features));
@@ -60,9 +63,16 @@ fn print_group(out: &mut String, group: &Group) {
         let _ = writeln!(out, "| {who} | {what} | {} |", also(&on.also).unwrap_or_default());
         who.clear();
     }
-    for new in &group.crates {
-        let good_to_know: Vec<String> = remarks(new).into_iter().chain(also(&new.also)).collect();
+    let (loud, quiet): (Vec<&New>, Vec<&New>) = group.crates.iter().partition(|new| !remarks(new).is_empty());
+    let share = quiet.len() > 4;
+    for new in loud.iter().chain(quiet.iter().filter(|_| !share)) {
+        let good_to_know: Vec<String> = remarks(new).into_iter().map(str::to_owned).chain(also(&new.also)).collect();
         let _ = writeln!(out, "| {who} | new crate `{}` {} | {} |", new.name, new.version, good_to_know.join(", "));
+        who.clear();
+    }
+    if share {
+        let names: Vec<String> = quiet.iter().map(|new| format!("`{}` {}", new.name, new.version)).collect();
+        let _ = writeln!(out, "| {who} | {} new crates: {} | |", names.len(), list(&names));
         who.clear();
     }
     match &group.way_back {
