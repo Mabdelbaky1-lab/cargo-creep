@@ -31,7 +31,7 @@ Often that is fine. You just want to know before you merge it.
 cargo install --git https://github.com/Mabdelbaky1-lab/cargo-creep
 ```
 
-It has no dependencies, so this takes a few seconds and lets nothing else in.
+It has no dependencies, so this takes a few seconds and lets nothing else in. Ready programs for Linux, macOS and Windows are on the [release page](https://github.com/Mabdelbaky1-lab/cargo-creep/releases/latest).
 
 ## Use
 
@@ -74,7 +74,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
-      - uses: Mabdelbaky1-lab/cargo-creep@main
+      - uses: Mabdelbaky1-lab/cargo-creep@v0.1.0
         with:
           args: --deny build-scripts
 ```
@@ -124,7 +124,7 @@ Tried on the newest 40 commits that changed Cargo.lock in each of 12 projects, o
 - **The blame:** in 103 commits no Cargo.toml had changed, and it never said "your own". When a single crate was updated and something crept in, it always named that crate.
 - **The way back** took away everything in its group all 37 times that one was offered. In 52 cases it said which crate needs the new version instead, and 3 times it found neither.
 - **The preview** ran on the newest state of all 12 projects, with up to 310 updates at once. It took between half a second and 20 seconds, and every file stayed as it was.
-- It has 73 tests of its own, with made-up crates in a small registry on the disk. They pass on Linux, macOS and Windows.
+- It has 75 tests of its own, with made-up crates in a small registry on the disk. They pass on Linux, macOS and Windows.
 
 You can [repeat this](.github/workflows/real.yml) or [read the script](tests/real/updates.py).
 
